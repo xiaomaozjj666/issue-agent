@@ -142,9 +142,9 @@ OPENAI_MODEL=deepseek-flash
 
 直接双击 `desktop-app\Issue Agent.exe` 即可启动：首次缺少 `.env` 时会在窗口内提示并一键打开 `.env` 填写 Key；关闭桌面窗口时通过 Windows Job Object 自动停止后台 uvicorn 进程，不留残留。
 
-### Windows 脚本启动（传统方式）
+### Windows 脚本启动（传统方式 / 统一入口）
 
-完成本地安装后，双击项目根目录下的 `打开 Issue Agent.cmd`。启动器会检查环境、启动服务并自动打开浏览器；默认使用端口 `9123`，被占用时依次回退 `9124 → 9125`（会先通过 `/health` 确认端口上确实运行的是本应用），实际地址以启动器终端输出为准。使用期间请保持启动器窗口开启，`Ctrl+C` 停止；若服务已在运行，则只打开已有页面。代码更新后启动器会对比构建标识并自动替换过期的本地进程；强制干净重启可执行 `.\start-issue-agent.ps1 -Restart`。
+完成本地安装后，双击项目根目录下的 `打开 Issue Agent.cmd`：若已编译 `desktop-app\Issue Agent.exe` 且无参数启动，会直接打开原生桌面应用；若未编译桌面端或传入参数（如 `-Restart`），会调用 `start-issue-agent.ps1` 检查环境、按 `9123 → 9124 → 9125` 选端口（通过 `/health` 校验）并自动打开浏览器，代码更新后自动替换过期进程。使用期间请保持终端窗口开启，`Ctrl+C` 停止；强制干净重启可执行 `.\start-issue-agent.ps1 -Restart`。
 
 ### Docker
 

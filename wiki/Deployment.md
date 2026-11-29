@@ -65,11 +65,8 @@ volumes:
 ```
 
 启动器行为：
-- 自动检测环境（Python、依赖）
-- 端口选择: `8000 → 9123 → 9124 → 9125`（通过 `/health` 验证）
-- 自动打开浏览器
-- 检测版本更新并替换旧进程
-- `Ctrl+C` 停止服务
+- 若已通过 `.\scripts\build-desktop.ps1` 编译原生桌面端且无参数启动，优先直接打开 `desktop-app\Issue Agent.exe`
+- 否则调用 `start-issue-agent.ps1` 自动检测环境（Python、依赖）、按 `9123 → 9124 → 9125` 选择端口（通过 `/health` 验证）、打开浏览器并在版本更新时替换旧进程（`Ctrl+C` 停止）
 
 强制重启:
 ```powershell
