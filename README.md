@@ -140,7 +140,7 @@ OPENAI_MODEL=deepseek-flash
 .\scripts\build-desktop.ps1 -DesktopShortcut    # 同时在桌面创建快捷方式
 ```
 
-直接双击 `desktop-app\Issue Agent.exe` 即可启动：首次缺少 `.env` 时会在窗口内提示并一键打开 `.env` 填写 Key；关闭桌面窗口时通过 Windows Job Object 自动停止后台 uvicorn 进程，不留残留。
+直接双击 `desktop-app\Issue Agent.exe` 即可启动：自带 Windows 11 深色标题栏与单实例唤起（重复打开自动聚焦已有窗口，传入 `--new-window` 可多开）；首次缺少 `.env` 时会在窗口内提示并一键打开 `.env` 填写 Key；关闭桌面窗口时通过 Windows Job Object 自动停止后台 uvicorn 进程，不留残留。
 
 ### Windows 脚本启动（传统方式 / 统一入口）
 
