@@ -16,10 +16,12 @@ import builtins
 import copy
 import json
 import logging
+import os
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import aiosqlite
@@ -216,6 +218,9 @@ class MemoryStore:
             session.report = None
             session.metrics = {}
             session.error_message = None
+
+    async def health_check(self) -> dict[str, object]:
+        return {"backend": "memory", "ok": True}
 
     def _evict(self) -> None:
         while len(self._sessions) > self._max:
@@ -599,6 +604,20 @@ class SqliteStore:
             await db.commit()
         return deleted_ids
 
+    async def health_check(self) -> dict[str, object]:
+        """Verify SQLite connectivity and storage writability without mutating data."""
+        try:
+            async with self._conn() as db:
+                await (await db.execute("SELECT 1")).fetchone()
+            db_file = Path(self._path)
+            target = db_file if db_file.exists() else db_file.parent
+            if not os.access(target, os.W_OK):
+                return {"backend": "sqlite", "ok": False, "error": "database path is not writable"}
+        except Exception as error:
+            logger.warning("SQLite health check failed: %s", error)
+            return {"backend": "sqlite", "ok": False, "error": "database unavailable"}
+        return {"backend": "sqlite", "ok": True}
+
     async def close(self) -> None:
         if self._pool is not None:
             await self._pool.close()
@@ -708,6 +727,9 @@ class SessionManager:
     async def clear_events(self, session_id: str) -> None:
         """清空事件/报告/指标，为干净续跑做准备。"""
         await self._store.clear_events(session_id)
+
+    async def health_check(self) -> dict[str, object]:
+        return await self._store.health_check()
 
     async def close(self) -> None:
         if isinstance(self._store, SqliteStore):

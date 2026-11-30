@@ -359,16 +359,21 @@ class TaskQueue:
         path = Path(self._db_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = await aiosqlite.connect(str(path), timeout=5.0)
-        conn.row_factory = aiosqlite.Row
         try:
-            await conn.execute("PRAGMA journal_mode=WAL")
-        except Exception:
-            # 并发首连时 WAL 切换可能短暂锁库；busy_timeout 已兜底
-            logger.debug("Could not set WAL journal mode", exc_info=True)
-        await conn.execute("PRAGMA busy_timeout=5000")
-        # 每次连接都保证表存在：并发首连时不能用进程内 flag 跳过建表
-        await conn.executescript(_BATCH_SCHEMA)
-        return conn
+            conn.row_factory = aiosqlite.Row
+            await conn.execute("PRAGMA busy_timeout=5000")
+            try:
+                await conn.execute("PRAGMA journal_mode=WAL")
+            except Exception:
+                # 并发首连时 WAL 切换可能短暂锁库；busy_timeout 已兜底
+                logger.debug("Could not set WAL journal mode", exc_info=True)
+            await conn.execute("PRAGMA synchronous=NORMAL")
+            # 每次连接都保证表存在：并发首连时不能用进程内 flag 跳过建表
+            await conn.executescript(_BATCH_SCHEMA)
+            return conn
+        except BaseException:
+            await conn.close()
+            raise
 
     async def _persist_submit(self, batch: Batch) -> None:
         try:
@@ -427,9 +432,11 @@ class TaskQueue:
                                 _now(),
                             ),
                         )
+                    now = _now()
                     await conn.execute(
-                        "INSERT OR REPLACE INTO batches (batch_id, status, created_at, updated_at) VALUES (?,?,?,?)",
-                        (batch.batch_id, batch.status, _now(), _now()),
+                        "INSERT OR REPLACE INTO batches (batch_id, status, created_at, updated_at) "
+                        "VALUES (?,?,COALESCE((SELECT created_at FROM batches WHERE batch_id=?), ?),?)",
+                        (batch.batch_id, batch.status, batch.batch_id, now, now),
                     )
                     await conn.commit()
                 finally:
@@ -521,15 +528,24 @@ class TaskQueue:
             task.error = str(exc)[:500]
             logger.exception("Batch task %s failed: %s", task.task_id, task.issue_url)
         finally:
-            # aclose 可能抛 CancelledError（事件循环关闭期被取消），
-            # 用 try/except 包裹避免掩盖原异常；batch.status 计算必须执行
-            try:
-                await agent.aclose()
-            except Exception:
-                logger.exception("agent.aclose() failed during task cleanup")
             task.finished_at = monotonic()
             batch.status = _recompute_batch_status(batch.progress)
-            await self._persist_state(batch, task)
+            # aclose / persist 可能在 worker 关闭期收到 CancelledError：先完成内存状态更新，
+            # 再尽量落库，最后重新抛出 CancelledError 让 _worker 及时退出，避免 stop() 死锁。
+            cancelled_during_cleanup = False
+            try:
+                await agent.aclose()
+            except asyncio.CancelledError:
+                cancelled_during_cleanup = True
+                logger.warning("agent.aclose() interrupted during task cleanup")
+            except Exception:
+                logger.exception("agent.aclose() failed during task cleanup")
+            try:
+                await self._persist_state(batch, task)
+            except asyncio.CancelledError:
+                cancelled_during_cleanup = True
+            if cancelled_during_cleanup:
+                raise asyncio.CancelledError()
 
 
 def _recompute_batch_status(progress: dict) -> BatchStatus:

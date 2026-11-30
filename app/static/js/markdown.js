@@ -85,7 +85,8 @@
       copyBtn.addEventListener("click", function () {
         const text = codeEl.textContent;
         IA.copyToClipboard(text).then(
-          function () {
+          function (ok) {
+            if (ok === false) return;
             copyBtn.classList.add("copied");
             copyBtn.innerHTML = IA.svgIcon("check");
             setTimeout(function () {
@@ -115,7 +116,7 @@
     } else if (IA.ensureVendor) {
       IA.ensureVendor("highlight").then(function (loaded) {
         if (loaded) applyHighlight();
-        else checkCdnFailures();
+        else if (IA.checkCdnFailures) IA.checkCdnFailures();
       });
     }
   }

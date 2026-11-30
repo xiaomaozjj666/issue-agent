@@ -334,8 +334,24 @@
       .metric-value{color:var(--fg-strong);font-size:16px;font-weight:700;display:block;margin-top:2px;overflow-wrap:anywhere}
       .chart{margin:12px 0;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--card)}
       .chart-title{font-size:13px;font-weight:600;margin-bottom:8px;color:var(--fg-strong)}
-      .chart-canvas{width:100%;height:260px}
-      .chart-caption{color:var(--muted);font-size:12px;margin-top:4px;line-height:1.5}
+      .chart-canvas{width:100%;min-height:64px}
+      .chart-caption{color:var(--muted);font-size:12px;margin-top:6px;line-height:1.5}
+      .xchart-legend{display:flex;flex-wrap:wrap;gap:12px;font-size:11px;color:var(--muted);margin-bottom:8px}
+      .xchart-legend-item{display:inline-flex;align-items:center;gap:5px}
+      .xchart-swatch{display:inline-block;width:10px;height:10px;border-radius:2px}
+      .xchart-list{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:6px}
+      .xchart-row{display:grid;grid-template-columns:minmax(100px,180px) 1fr auto;align-items:center;gap:10px;font-size:12px}
+      .xchart-label{color:var(--fg);font-family:ui-monospace,SFMono-Regular,monospace;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .xchart-track{display:flex;height:12px;border-radius:3px;background:var(--canvas-inset);border:1px solid var(--border-muted);overflow:hidden}
+      .xchart-bar-add{background:var(--green);height:100%}
+      .xchart-bar-del{background:var(--red);height:100%}
+      .xchart-bar-read{background:var(--accent);height:100%}
+      .xchart-bar-unread{background:var(--red);height:100%}
+      .xchart-val{font-family:ui-monospace,SFMono-Regular,monospace;font-size:11px;color:var(--muted);white-space:nowrap;text-align:right}
+      .xchart-add{color:var(--green);font-weight:600}
+      .xchart-del{color:var(--red);font-weight:600}
+      .xchart-summary{margin-top:8px;text-align:center;color:var(--muted);font-size:11px}
+      @media (max-width:600px){.xchart-row{grid-template-columns:1fr auto}.xchart-track{grid-column:1 / -1}}
       .section{margin-top:20px;padding-top:12px;border-top:1px solid var(--border-muted)}
       .section h2{margin-top:0}
       .evidence-item{border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--card);margin-bottom:8px}
@@ -398,12 +414,6 @@
 <div id="report-root">${buildExportBody(r, sessionData)}</div>
 </main>
 
-<!-- ECharts CDN with SRI integrity -->
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"
-        crossorigin="anonymous" referrerpolicy="no-referrer"
-        integrity="sha384-o5uz97et3bErHvpKfD4Jz4n0JfhJDWABFuF4NP+iEEDxE1VwMWJ19QGR0lqFZnr6"
-        onerror="this.remove();window.__echartsFailed=true;"></script>
-
 <script id="report-data" type="application/json">${jsonStr.replace(/</g, "\\u003c")}</script>
 <script id="session-data" type="application/json">${sessionJson.replace(/</g, "\\u003c")}</script>
 
@@ -417,18 +427,15 @@
     session = JSON.parse(document.getElementById('session-data').textContent);
   } catch(e){ console.error('Failed to parse embedded data', e); return; }
 
-  // C15: HTML 结构已在生成阶段渲染（buildExportBody），这里只负责图表
-  // 图表逻辑与 charts.js 保持一致：补丁改动分布 + 证据核对
-  if (typeof echarts === 'undefined' || window.__echartsFailed) return;
-  function renderExportCharts() {
-    var evCount = (report.evidence || []).length;
-    var filesRead = (session.files_read && session.files_read.length) ? session.files_read : (report.files_examined || []);
-    var light = document.documentElement.getAttribute('data-theme') === 'light';
-    // 与主应用一致的 GitHub 语义色：状态可辨识，但不使用高饱和品牌色块。
-    var C = light
-      ? { blue:'#0969da', green:'#1a7f37', red:'#cf222e', orange:'#9a6700', gray:'#6e7781', text:'#1f2328', textDim:'#656d76', line:'#d0d7de', bg:'#ffffff' }
-      : { blue:'#58a6ff', green:'#3fb950', red:'#f85149', orange:'#d29922', gray:'#8b949e', text:'#e6edf3', textDim:'#8b949e', line:'#30363d', bg:'#161b22' };
-
+  // 零外部 CDN 依赖的离线原生图表渲染（中国大陆及离线环境 100% 即时可用，且随浅/深色 CSS 变量自动响应）
+  function escHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
   function normP(p) {
     var s = String(p || '').split('\\\\').join('/');
     if (s.indexOf('./') === 0) s = s.slice(2);
@@ -461,111 +468,91 @@
     return files.filter(function(f){ return f.added > 0 || f.removed > 0; });
   }
 
-  var diffFiles = parseDiff(report.patch);
+  function renderExportCharts() {
+    var evCount = (report.evidence || []).length;
+    var filesRead = (session.files_read && session.files_read.length) ? session.files_read : (report.files_examined || []);
+    var diffFiles = parseDiff(report.patch);
 
-  // ── 区块1：补丁改动分布 ──
-  var diffEl = document.getElementById('chart-diffstat');
-  if (diffEl && diffFiles.length) {
-    var previousDiff = echarts.getInstanceByDom(diffEl);
-    if (previousDiff) previousDiff.dispose();
-    var dsRows = diffFiles.slice().sort(function(a, b){ return (a.added + a.removed) - (b.added + b.removed); });
-    var MAX_ROWS = 12;
-    if (dsRows.length > MAX_ROWS) {
-      var rest = dsRows.slice(0, dsRows.length - (MAX_ROWS - 1));
-      var agg = { path: '+' + rest.length + ' more files', added: 0, removed: 0 };
-      rest.forEach(function(f){ agg.added += f.added; agg.removed += f.removed; });
-      dsRows = [agg].concat(dsRows.slice(dsRows.length - (MAX_ROWS - 1)));
-    }
-    var totalAdd = 0; var totalDel = 0;
-    diffFiles.forEach(function(f){ totalAdd += f.added; totalDel += f.removed; });
-    echarts.init(diffEl).setOption({
-      animationDuration: 200,
-      tooltip: { confine: true, backgroundColor: C.bg, borderWidth: 0, padding: [10, 14], textStyle: { color: C.text, fontSize: 12 },
-        formatter: function(p){
-          var row = dsRows[p.dataIndex];
-          if (!row) return '';
-          return '<div style="font-weight:600">' + row.path + '</div>' +
-            '<div><span style="color:' + C.green + '">+' + row.added + '</span> · <span style="color:' + C.red + '">\u2212' + row.removed + '</span></div>';
-        }
-      },
-      legend: { top: 0, left: 0, itemWidth: 10, itemHeight: 10, textStyle: { color: C.textDim, fontSize: 11 }, data: ['Added', 'Removed'] },
-      title: { text: diffFiles.length + ' files · +' + totalAdd + ' \u2212' + totalDel, left: 'center', bottom: 0, textStyle: { color: C.textDim, fontSize: 11 } },
-      grid: { left: 8, right: 72, top: 28, bottom: 28, containLabel: true },
-      xAxis: { type: 'value', minInterval: 1, axisLabel: { color: C.textDim, fontSize: 10 }, splitLine: { lineStyle: { color: C.line, opacity: 0.4 } } },
-      yAxis: { type: 'category', data: dsRows.map(function(f){ return shortN(f.path); }), axisLabel: { color: C.textDim, fontSize: 10, width: 140, overflow: 'truncate' } },
-      series: [
-        { name: 'Added', type: 'bar', stack: 'diff', barMaxWidth: 14, data: dsRows.map(function(f){ return f.added; }), itemStyle: { color: C.green } },
-        { name: 'Removed', type: 'bar', stack: 'diff', barMaxWidth: 14, data: dsRows.map(function(f){ return f.removed; }), itemStyle: { color: C.red, borderRadius: [0, 3, 3, 0] },
-          label: { show: true, position: 'right', fontSize: 10, color: C.textDim,
-            formatter: function(p){ var f = dsRows[p.dataIndex]; return f ? '+' + f.added + ' \u2212' + f.removed : ''; } } }
-      ]
-    });
-  }
-
-  // ── 区块2：证据核对 ──
-  var verifyEl = document.getElementById('chart-verify');
-  if (verifyEl && evCount) {
-    var previousVerify = echarts.getInstanceByDom(verifyEl);
-    if (previousVerify) previousVerify.dispose();
-    var readList = []; var readSeen = {};
-    filesRead.forEach(function(p){ var n = normP(p); if (n && !readSeen[n]) { readSeen[n] = true; readList.push(n); } });
-    var hasReadData = readList.length > 0;
-    var patchPaths = diffFiles.map(function(f){ return normP(f.path); });
-    var byFile = {}; var order = [];
-    (report.evidence || []).forEach(function(e){
-      var n = normP(e.path || 'unknown');
-      if (!byFile[n]) { byFile[n] = { path: e.path || 'unknown', count: 0 }; order.push(n); }
-      byFile[n].count += 1;
-    });
-    var vRows = order.map(function(n){
-      var it = byFile[n];
-      var read = !hasReadData || readList.some(function(r0){ return sameFile(r0, n); });
-      var patched = patchPaths.some(function(p0){ return sameFile(p0, n); });
-      return { name: shortN(it.path), path: it.path, count: it.count, read: read, patched: patched };
-    });
-    vRows.sort(function(a, b){ return a.count - b.count; });
-    var readCnt = vRows.filter(function(r0){ return r0.read; }).length;
-    var patchedCnt = vRows.filter(function(r0){ return r0.patched; }).length;
-    echarts.init(verifyEl).setOption({
-      animationDuration: 200,
-      tooltip: { confine: true, backgroundColor: C.bg, borderWidth: 0, padding: [10, 14], textStyle: { color: C.text, fontSize: 12 },
-        formatter: function(p){
-          var row = vRows[p.dataIndex];
-          if (!row) return '';
-          return '<div style="font-weight:600">' + row.path + '</div>' +
-            '<div style="color:' + C.textDim + ';font-size:11px">Citations: <b style="color:' + C.text + '">' + row.count + '</b></div>' +
-            '<div style="color:' + (row.read ? C.green : C.red) + ';font-size:11px;font-weight:600">' + (row.read ? 'Read' : 'Not read') + '</div>' +
-            '<div style="color:' + C.textDim + ';font-size:11px">Patch: ' + (row.patched ? 'patched' : 'not patched') + '</div>';
-        }
-      },
-      title: { text: readCnt + '/' + vRows.length + ' read · ' + patchedCnt + '/' + vRows.length + ' patched', left: 'center', bottom: 0, textStyle: { color: C.textDim, fontSize: 11 } },
-      grid: { left: 8, right: 88, top: 16, bottom: 28, containLabel: true },
-      xAxis: { type: 'value', minInterval: 1, axisLabel: { color: C.textDim, fontSize: 10 }, splitLine: { lineStyle: { color: C.line, opacity: 0.4 } } },
-      yAxis: { type: 'category', data: vRows.map(function(r0){ return r0.name; }), axisLabel: { color: C.textDim, fontSize: 10, width: 140, overflow: 'truncate' } },
-      series: [{ type: 'bar', barMaxWidth: 14,
-        data: vRows.map(function(r0){ return { value: r0.count, itemStyle: { color: r0.read ? C.blue : C.red, borderRadius: [0, 3, 3, 0] } }; }),
-        label: { show: true, position: 'right', fontSize: 10, color: C.textDim,
-          formatter: function(p){ var r0 = vRows[p.dataIndex]; return r0 ? String(r0.count) + (r0.patched ? ' · patched' : '') : ''; } } }]
-    });
-  }
-
-  }
-  document.addEventListener('issue-agent:report-theme', renderExportCharts);
-  renderExportCharts();
-
-  // 窗口 resize 同步（120ms 防抖，与主应用一致）
-  var resizeTimer = null;
-  window.addEventListener('resize', function(){
-    if (resizeTimer) clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(function(){
-      resizeTimer = null;
-      ['chart-diffstat','chart-verify'].forEach(function(id){
-        var el = document.getElementById(id);
-        if (el) { var inst = echarts.getInstanceByDom(el); if (inst) inst.resize(); }
+    // ── 区块1：补丁改动分布 ──
+    var diffEl = document.getElementById('chart-diffstat');
+    if (diffEl && diffFiles.length) {
+      var dsRows = diffFiles.slice().sort(function(a, b){ return (b.added + b.removed) - (a.added + a.removed); });
+      var MAX_ROWS = 12;
+      if (dsRows.length > MAX_ROWS) {
+        var top = dsRows.slice(0, MAX_ROWS - 1);
+        var rest = dsRows.slice(MAX_ROWS - 1);
+        var agg = { path: '+' + rest.length + ' more files', added: 0, removed: 0 };
+        rest.forEach(function(f){ agg.added += f.added; agg.removed += f.removed; });
+        dsRows = top.concat([agg]);
+      }
+      var maxDiff = 1;
+      var totalAdd = 0; var totalDel = 0;
+      diffFiles.forEach(function(f){ totalAdd += f.added; totalDel += f.removed; });
+      dsRows.forEach(function(f){ var sum = f.added + f.removed; if (sum > maxDiff) maxDiff = sum; });
+      var diffHtml = '<div class="xchart-legend">' +
+        '<span class="xchart-legend-item"><span class="xchart-swatch" style="background:var(--green)" aria-hidden="true"></span>Added</span>' +
+        '<span class="xchart-legend-item"><span class="xchart-swatch" style="background:var(--red)" aria-hidden="true"></span>Removed</span>' +
+        '</div><ul class="xchart-list">';
+      dsRows.forEach(function(f){
+        var addPct = Math.round((f.added / maxDiff) * 1000) / 10;
+        var delPct = Math.round((f.removed / maxDiff) * 1000) / 10;
+        diffHtml += '<li class="xchart-row">' +
+          '<span class="xchart-label" title="' + escHtml(f.path) + '">' + escHtml(shortN(f.path)) + '</span>' +
+          '<span class="xchart-track" aria-hidden="true">' +
+            (f.added ? '<span class="xchart-bar-add" style="width:' + addPct + '%"></span>' : '') +
+            (f.removed ? '<span class="xchart-bar-del" style="width:' + delPct + '%"></span>' : '') +
+          '</span>' +
+          '<span class="xchart-val"><span class="xchart-add">+' + f.added + '</span> · <span class="xchart-del">\u2212' + f.removed + '</span></span>' +
+        '</li>';
       });
-    }, 120);
-  });
+      diffHtml += '</ul><div class="xchart-summary">' + diffFiles.length + ' files · +' + totalAdd + ' \u2212' + totalDel + '</div>';
+      diffEl.innerHTML = diffHtml;
+    }
 
+    // ── 区块2：证据核对 ──
+    var verifyEl = document.getElementById('chart-verify');
+    if (verifyEl && evCount) {
+      var readList = []; var readSeen = {};
+      filesRead.forEach(function(p){ var n = normP(p); if (n && !readSeen[n]) { readSeen[n] = true; readList.push(n); } });
+      var hasReadData = readList.length > 0;
+      var patchPaths = diffFiles.map(function(f){ return normP(f.path); });
+      var byFile = {}; var order = [];
+      (report.evidence || []).forEach(function(e){
+        var n = normP(e.path || 'unknown');
+        if (!byFile[n]) { byFile[n] = { path: e.path || 'unknown', count: 0 }; order.push(n); }
+        byFile[n].count += 1;
+      });
+      var vRows = order.map(function(n){
+        var it = byFile[n];
+        var read = !hasReadData || readList.some(function(r0){ return sameFile(r0, n); });
+        var patched = patchPaths.some(function(p0){ return sameFile(p0, n); });
+        return { name: shortN(it.path), path: it.path, count: it.count, read: read, patched: patched };
+      });
+      vRows.sort(function(a, b){ return b.count - a.count; });
+      var maxCount = 1;
+      vRows.forEach(function(r0){ if (r0.count > maxCount) maxCount = r0.count; });
+      var readCnt = vRows.filter(function(r0){ return r0.read; }).length;
+      var patchedCnt = vRows.filter(function(r0){ return r0.patched; }).length;
+      var verifyHtml = '<div class="xchart-legend">' +
+        '<span class="xchart-legend-item"><span class="xchart-swatch" style="background:var(--accent)" aria-hidden="true"></span>Read</span>' +
+        '<span class="xchart-legend-item"><span class="xchart-swatch" style="background:var(--red)" aria-hidden="true"></span>Not read</span>' +
+        '</div><ul class="xchart-list">';
+      vRows.forEach(function(r0){
+        var pct = Math.round((r0.count / maxCount) * 1000) / 10;
+        var statusTag = (r0.read ? '' : ' · unread') + (r0.patched ? ' · patched' : '');
+        verifyHtml += '<li class="xchart-row">' +
+          '<span class="xchart-label" title="' + escHtml(r0.path) + '">' + escHtml(r0.name) + '</span>' +
+          '<span class="xchart-track" aria-hidden="true">' +
+            '<span class="' + (r0.read ? 'xchart-bar-read' : 'xchart-bar-unread') + '" style="width:' + pct + '%"></span>' +
+          '</span>' +
+          '<span class="xchart-val">' + r0.count + escHtml(statusTag) + '</span>' +
+        '</li>';
+      });
+      verifyHtml += '</ul><div class="xchart-summary">' + readCnt + '/' + vRows.length + ' read · ' + patchedCnt + '/' + vRows.length + ' patched</div>';
+      verifyEl.innerHTML = verifyHtml;
+    }
+  }
+  renderExportCharts();
 })();
 </script>
 </body>

@@ -102,9 +102,14 @@ async def _run_command(
     except TimeoutError:
         timed_out = True
         await _terminate_process(process)
-    finally:
-        stdout, stdout_truncated = await stdout_task
-        stderr, stderr_truncated = await stderr_task
+    except BaseException:
+        await _terminate_process(process)
+        stdout_task.cancel()
+        stderr_task.cancel()
+        await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+        raise
+    stdout, stdout_truncated = await stdout_task
+    stderr, stderr_truncated = await stderr_task
 
     return CommandExecution(
         command=command,

@@ -1220,7 +1220,7 @@
             verticalAlign: layout.vertical ? "bottom" : "middle",
             align: layout.vertical ? "center" : "right",
             distance: 10,
-            color: palette.tooltipBg,
+            color: "#ffffff",
             fontWeight: 700,
             fontSize: 11,
             lineHeight: 17,

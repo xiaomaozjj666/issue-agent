@@ -17,7 +17,7 @@
 .settings-toggle { padding: 6px; }
 
 /* ── 通用遮罩/抽屉 ── */
-.drawer, .overlay { position: fixed; inset: 0; z-index: 70; display: none; }
+.drawer, .overlay { position: fixed; inset: 0; z-index: 10010; display: none; }
 .drawer[aria-hidden="false"], .overlay[aria-hidden="false"] { display: block; }
 .drawer-backdrop, .overlay-backdrop {
   position: absolute; inset: 0; background: rgba(0,0,0,.5);
@@ -56,12 +56,13 @@
   background: var(--canvas-inset); color: var(--fg); border: 1px solid var(--canvas-subtle);
   border-radius: 9px; padding: 9px 10px; font-size: 13px; width: 100%;
 }
-.drawer-field select:focus, .drawer-field input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.drawer-field select:focus, .drawer-field input:focus { border-color: var(--accent); }
+.drawer-field select:focus-visible, .drawer-field input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .drawer-note { font-size: 12px; color: var(--fg); opacity: .7; margin: 0; line-height: 1.5; }
 
 /* ── 命令面板（ReactBits Dot Field + Spotlight 复刻） ── */
 .palette {
-  position: fixed; inset: 0; z-index: 75; display: none;
+  position: fixed; inset: 0; z-index: 10020; display: none;
   align-items: flex-start; justify-content: center; padding-top: 12vh;
   background:
     radial-gradient(circle, rgba(140,140,160,0.16) 1px, transparent 1.4px) 0 0 / 22px 22px,
@@ -82,11 +83,13 @@
   animation: popIn var(--dur-base) var(--ease-out) both;
 }
 .palette-search { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--canvas-subtle); color: var(--fg); }
+.palette-search:focus-within { box-shadow: inset 0 -2px 0 var(--accent); }
 .palette-search svg { width: 18px; height: 18px; opacity: .7; }
 .palette-input {
   flex: 1; background: transparent; border: 0; outline: 0; color: var(--fg-strong);
   font-size: 16px;
 }
+.palette-input:focus-visible { outline: none; }
 .palette-input::placeholder { color: var(--muted); opacity: 1; }
 .palette-results { overflow-y: auto; padding: 8px; }
 .palette-group { margin-bottom: 6px; }
@@ -170,7 +173,7 @@ table.sr-only {
   background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 10px;
   font-size: 13px; font-weight: 600; opacity: 0; pointer-events: none;
   transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
-  z-index: 90; box-shadow: var(--shadow-large);
+  z-index: 10030; box-shadow: var(--shadow-large);
 }
 #ia-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
@@ -694,7 +697,8 @@ textarea:focus::placeholder {
   padding: 10px 12px; font-size: 13px; line-height: 1.55;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
-#batch-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+#batch-input:focus { border-color: var(--accent); }
+#batch-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .batch-hint { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.55; }
 .batch-error { margin: 0; font-size: 12px; color: var(--red); line-height: 1.55; }
 .batch-form-actions { display: flex; justify-content: flex-end; }

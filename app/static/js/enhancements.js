@@ -296,6 +296,7 @@
     });
   }
   function onPaletteKey(e) {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "ArrowDown") { e.preventDefault(); setPaletteIndex(paletteIndex + 1); }
     else if (e.key === "ArrowUp") { e.preventDefault(); setPaletteIndex(paletteIndex - 1); }
     else if (e.key === "Enter") { e.preventDefault(); activatePalette(paletteIndex); }
@@ -365,9 +366,13 @@
     if (!helpOverlay) helpOverlay = buildHelp();
     overlayLastFocus = document.activeElement;
     helpOverlay.setAttribute("aria-hidden", "false");
+    document.body.classList.add("modal-open");
+    const closeBtn = helpOverlay.querySelector(".drawer-close");
+    if (closeBtn) closeBtn.focus();
   }
   function closeHelp() {
     if (helpOverlay) helpOverlay.setAttribute("aria-hidden", "true");
+    document.body.classList.remove("modal-open");
     if (overlayLastFocus && typeof overlayLastFocus.focus === "function") {
       try { overlayLastFocus.focus(); } catch (e) { /* ignore */ }
       overlayLastFocus = null;
@@ -410,7 +415,7 @@
     header.insertBefore(btn, el("report-close-btn"));
     btn.addEventListener("click", function () {
       const bar = el("report-search-bar");
-      if (bar) { bar.remove(); btn.setAttribute("aria-pressed", "false"); return; }
+      if (bar) { clearSearchMarks(); bar.remove(); btn.setAttribute("aria-pressed", "false"); return; }
       btn.setAttribute("aria-pressed", "true");
       const bar2 = make("div", "report-search-bar");
       bar2.id = "report-search-bar";
@@ -423,6 +428,7 @@
       header.parentNode.insertBefore(bar2, header.nextSibling);
       const input = el("report-search-input");
       input.focus();
+      const closeSearchBar = function () { clearSearchMarks(); bar2.remove(); btn.setAttribute("aria-pressed", "false"); btn.focus(); };
       // 250ms 防抖：大报告 TreeWalker 全量扫描，每次按键触发会卡顿
       let searchTimer = null;
       input.addEventListener("input", function () {
@@ -432,9 +438,21 @@
           runReportSearch(input.value);
         }, 250);
       });
+      input.addEventListener("keydown", function (e) {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; runReportSearch(input.value); }
+          else gotoMark(e.shiftKey ? -1 : 1);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          closeSearchBar();
+        }
+      });
       el("report-search-prev").addEventListener("click", function () { gotoMark(-1); });
       el("report-search-next").addEventListener("click", function () { gotoMark(1); });
-      el("report-search-close").addEventListener("click", function () { clearSearchMarks(); bar2.remove(); btn.setAttribute("aria-pressed", "false"); });
+      el("report-search-close").addEventListener("click", closeSearchBar);
     });
   }
   function clearSearchMarks() {
@@ -681,7 +699,19 @@
         "<div class='compare-conf'>" + esc(t("compare_confidence")) + ": " + conf + "</div>" +
         "</div>";
     }).join("");
+    overlayLastFocus = document.activeElement;
     compareModal.setAttribute("aria-hidden", "false");
+    document.body.classList.add("modal-open");
+    const closeBtn = compareModal.querySelector(".drawer-close");
+    if (closeBtn) closeBtn.focus();
+  }
+  function closeCompare() {
+    if (compareModal) compareModal.setAttribute("aria-hidden", "true");
+    document.body.classList.remove("modal-open");
+    if (overlayLastFocus && typeof overlayLastFocus.focus === "function") {
+      try { overlayLastFocus.focus(); } catch (e) { /* ignore */ }
+      overlayLastFocus = null;
+    }
   }
   function buildCompareModal() {
     const o = make("div", "overlay");
@@ -694,7 +724,7 @@
         '<div id="compare-body" class="compare-body"></div>' +
       '</div>';
     document.body.appendChild(o);
-    o.querySelectorAll("[data-close]").forEach(function (b) { b.addEventListener("click", function () { o.setAttribute("aria-hidden", "true"); }); });
+    o.querySelectorAll("[data-close]").forEach(function (b) { b.addEventListener("click", closeCompare); });
     return o;
   }
 
@@ -834,10 +864,10 @@
         else openPalette();
         return;
       }
-      // ? 打开帮助（输入框/文本域中不打断输入）
-      if (e.key === "?" && !mod) {
+      // ? 打开帮助（输入框/文本域/下拉框/中文输入法组字期间不打断输入）
+      if (e.key === "?" && !mod && !e.isComposing && e.keyCode !== 229) {
         const tag = (e.target && e.target.tagName) || "";
-        if (tag === "INPUT" || tag === "TEXTAREA") return;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target && e.target.isContentEditable)) return;
         e.preventDefault();
         if (helpOverlay && helpOverlay.getAttribute("aria-hidden") === "false") closeHelp();
         else openHelp();
@@ -858,12 +888,21 @@
         return;
       }
       if (compareModal && compareModal.getAttribute("aria-hidden") === "false") {
-        compareModal.setAttribute("aria-hidden", "true");
+        closeCompare();
         e.stopImmediatePropagation();
         return;
       }
       if (settingsPanel && settingsPanel.getAttribute("aria-hidden") === "false") {
         closeSettings();
+        e.stopImmediatePropagation();
+        return;
+      }
+      const searchBar = el("report-search-bar");
+      if (searchBar) {
+        clearSearchMarks();
+        searchBar.remove();
+        const sBtn = el("report-search-btn");
+        if (sBtn) sBtn.setAttribute("aria-pressed", "false");
         e.stopImmediatePropagation();
         return;
       }

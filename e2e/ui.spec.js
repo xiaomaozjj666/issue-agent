@@ -670,6 +670,15 @@ test("explains historical report capabilities and offers an explicit reanalysis 
 test("@mobile keeps history and report flows inside the viewport", async ({ page }) => {
   await mockCompletedSessions(page);
   await page.goto("/");
+  // 侧栏顶部批量分析按钮在 390px 移动端不得被固定高度裁剪
+  const batchClipped = await page.evaluate(() => {
+    const sb = document.getElementById("sidebar").getBoundingClientRect();
+    const btn = document.getElementById("batch-open-btn").getBoundingClientRect();
+    return { btnHeight: btn.height, overflowBottom: btn.bottom - sb.bottom };
+  });
+  expect(batchClipped.btnHeight).toBeGreaterThan(0);
+  expect(batchClipped.overflowBottom).toBeLessThanOrEqual(1);
+
   await page.getByRole("button", { name: "会话历史" }).click();
   await expect(page.getByLabel("会话列表")).toBeVisible();
   await historyCard(page, 1).click();
@@ -680,6 +689,8 @@ test("@mobile keeps history and report flows inside the viewport", async ({ page
     document: document.documentElement.scrollWidth,
     viewport: document.documentElement.clientWidth,
     report: document.getElementById("report-panel").getBoundingClientRect().width,
+    reportHeaderScroll: document.querySelector(".report-header").scrollWidth,
+    reportHeaderClient: document.querySelector(".report-header").clientWidth,
     reportBody: document.getElementById("report").getBoundingClientRect().width,
     reportBodyClient: document.getElementById("report").clientWidth,
     reportBodyScroll: document.getElementById("report").scrollWidth,
@@ -687,6 +698,7 @@ test("@mobile keeps history and report flows inside the viewport", async ({ page
   }));
   expect(width.document).toBe(width.viewport);
   expect(width.report).toBeLessThanOrEqual(width.viewport);
+  expect(width.reportHeaderScroll).toBeLessThanOrEqual(width.reportHeaderClient + 1);
   expect(width.reportBody).toBeLessThanOrEqual(width.viewport);
   expect(width.reportBodyScroll).toBe(width.reportBodyClient);
   expect(width.evidenceCard).toBeLessThanOrEqual(width.viewport);
@@ -1020,8 +1032,19 @@ test("passes an automated accessibility audit on the main views", async ({ page 
     return window.IssueAgent.Export.selfContainedHtml(data, session);
   }, report);
   const exportPage = await page.context().newPage();
-  await exportPage.route("https://cdn.jsdelivr.net/**", (route) => route.abort());  // 离线审计，不依赖 CDN
+  const externalRequests = [];
+  await exportPage.route("**/*", (route) => {
+    const url = route.request().url();
+    if (/^https?:\/\//i.test(url)) {
+      externalRequests.push(url);
+      return route.abort();
+    }
+    return route.continue();
+  });
   await exportPage.setContent(exportHtml);
+  expect(externalRequests).toEqual([]);
+  await expect(exportPage.locator("#chart-diffstat .xchart-row").first()).toBeVisible();
+  await expect(exportPage.locator("#chart-verify .xchart-row").first()).toBeVisible();
   await exportPage.addScriptTag({ path: AXE_PATH });
   const exportViolations = await exportPage.evaluate(async () => {
     const result = await window.axe.run(document, { resultTypes: ["violations"] });
@@ -1034,4 +1057,36 @@ test("passes an automated accessibility audit on the main views", async ({ page 
   });
   expect(exportViolations, `导出的 HTML 报告存在可及性违规：${JSON.stringify(exportViolations, null, 2)}`).toEqual([]);
   await exportPage.close();
+});
+
+test("guards IME composition on Enter and stacks overlays above fullscreen report", async ({ page }) => {
+  await mockCompletedSessions(page);
+  let streamCalls = 0;
+  await page.route("**/stream", (route) => {
+    streamCalls += 1;
+    return route.fulfill({ contentType: "text/event-stream", body: 'data: {"type":"done"}\n\n' });
+  });
+  await page.goto("/");
+  await page.fill("#issueUrl", "https://github.com/acme/widget/issues/1");
+  await page.locator("#issueUrl").dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  await page.waitForTimeout(150);
+  expect(streamCalls).toBe(0);
+
+  await historyCard(page, 1).click();
+  await page.getByRole("button", { name: "查看完整报告" }).click();
+  await page.locator("#report-fullscreen-btn").click();
+  await expect(page.locator("#report-panel")).toHaveClass(/fullscreen/);
+
+  await page.keyboard.press("Control+k");
+  await expect(page.locator("#command-palette")).toHaveAttribute("aria-hidden", "false");
+  const zOrder = await page.evaluate(() => ({
+    report: Number(getComputedStyle(document.getElementById("report-panel")).zIndex),
+    palette: Number(getComputedStyle(document.getElementById("command-palette")).zIndex),
+  }));
+  expect(zOrder.palette).toBeGreaterThan(zOrder.report);
+
+  // Escape 只关闭最上层命令面板，不连带关闭全屏报告
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#command-palette")).toHaveAttribute("aria-hidden", "true");
+  await expect(page.locator("#report-panel")).toHaveClass(/fullscreen/);
 });

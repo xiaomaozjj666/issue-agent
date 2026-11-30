@@ -50,10 +50,13 @@
       const button = document.getElementById(id);
       if (button) button.setAttribute("aria-pressed", String(theme === "light"));
     });
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "light" ? "#ffffff" : "#0d1117");
   }
 
   function applyStoredTheme() {
-    const stored = localStorage.getItem("ds-theme");
+    let stored = null;
+    try { stored = localStorage.getItem("ds-theme"); } catch (e) { /* ignore */ }
     if (stored) {
       document.documentElement.dataset.theme = stored;
     } else {
@@ -66,7 +69,9 @@
     if (window.matchMedia) {
       const mql = window.matchMedia("(prefers-color-scheme: light)");
       const handler = function (e) {
-        if (!localStorage.getItem("ds-theme")) {
+        let userTheme = null;
+        try { userTheme = localStorage.getItem("ds-theme"); } catch (err) { /* ignore */ }
+        if (!userTheme) {
           const next = e.matches ? "light" : "dark";
           document.documentElement.dataset.theme = next;
           syncThemeButtons(next);
@@ -84,7 +89,7 @@
     const html = document.documentElement;
     const next = html.dataset.theme === "dark" ? "light" : "dark";
     html.dataset.theme = next;
-    localStorage.setItem("ds-theme", next);
+    try { localStorage.setItem("ds-theme", next); } catch (e) { /* ignore */ }
     syncThemeButtons(next);
     // 主题切换后，若报告面板已展开则仅刷新图表配色
     // 不重建报告 DOM（避免丢失滚动位置、焦点、hover 状态）
@@ -1412,11 +1417,7 @@
 
     // 取消任何仍存在的旧流，防止 reader 泄漏和后端会话被遗弃为 interrupted
     if (currentStream) {
-      try {
-        await currentStream.cancel();
-      } catch (e) {
-        /* ignore */
-      }
+      try { await currentStream.cancel(); } catch (e) { /* ignore */ }
       currentStream = null;
     }
 
@@ -1440,14 +1441,11 @@
   async function startAnalysisStream(body) {
     // 取消任何仍存在的旧流，防止 reader 泄漏和后端会话被遗弃为 interrupted
     if (currentStream) {
-      try {
-        await currentStream.cancel();
-      } catch (e) {
-        /* ignore */
-      }
+      try { await currentStream.cancel(); } catch (e) { /* ignore */ }
       currentStream = null;
     }
 
+    let myStream = null;
     try {
       const resp = await fetch("/stream", {
         method: "POST",
@@ -1458,28 +1456,30 @@
         // #11 修复：/stream 走裸 fetch（不经 apiJson），401/403 也要触发同一个密钥引导
         if (resp.status === 401 || resp.status === 403) IA.notifyUnauthorized(resp.status);
         let detail = t("error_unable_to_start");
-        try {
-          const b = await resp.json();
-          detail = formatErrorDetail(b.detail) || detail;
-        } catch (e) {
-          /* ignore */
-        }
+        try { detail = formatErrorDetail((await resp.json()).detail) || detail; } catch (e) { /* ignore */ }
         throw new Error(detail);
       }
-      currentStream = resp.body.getReader();
+      myStream = resp.body.getReader();
+      currentStream = myStream;
       const decoder = new TextDecoder();
       let buf = "";
       let toolCard = null;
+      let terminalEvent = false;
+      const dispatchEvents = async function (events) {
+        for (const evt of events) {
+          if (currentStream !== myStream) return;
+          if (evt.type === "report" || evt.type === "done" || evt.type === "error" || evt.type === "cancelled") terminalEvent = true;
+          await handleStreamEvent(evt, { getToolCard: () => toolCard, setToolCard: (c) => (toolCard = c) });
+        }
+      };
 
-      // C4 修复：stream 看门狗。30s 无事件显示"连接似乎变慢"提示，
-      // 90s 仍未恢复则提示用户取消。每次收到任意事件重置计时器。
-      // #2 修复：工具执行中（tool_call 已发、tool_result 未回）大仓库代码搜索
-      // 动辄 1–3 分钟，按普通阈值报"卡死"会劝退用户，故放宽到 180s/300s。
+      // C4/2 看门狗：常规 30s/90s，工具执行中放宽到 180s/300s，每次收到事件重置
       let lastEventTime = Date.now();
       toolInFlight = false;
       let slowWarned = false;
       let stallWarned = false;
       const watchdogTimer = window.setInterval(function () {
+        if (currentStream !== myStream) return;
         const elapsed = Date.now() - lastEventTime;
         if (elapsed >= (toolInFlight ? 300000 : 90000) && !stallWarned) {
           stallWarned = true;
@@ -1492,22 +1492,25 @@
 
       try {
         while (true) {
-          const { value, done } = await currentStream.read();
-          if (done) break;
-          // 收到数据即重置看门狗
+          const { value, done } = await myStream.read();
+          if (currentStream !== myStream) break;
+          if (done) {
+            const tail = buf + decoder.decode();
+            if (tail.trim()) await dispatchEvents(IA.parseSseEvents(tail + "\n\n").events);
+            break;
+          }
           lastEventTime = Date.now();
           buf += decoder.decode(value, { stream: true });
-          // 复用公共 SSE 解析器（与 chat() 一致，按 \n\n 分隔事件）
           const parsed = IA.parseSseEvents(buf);
           buf = parsed.remaining;
-          for (const evt of parsed.events) {
-            await handleStreamEvent(evt, { getToolCard: () => toolCard, setToolCard: (c) => (toolCard = c) });
-          }
+          await dispatchEvents(parsed.events);
         }
+        if (currentStream === myStream && !terminalEvent) throw new Error(t("error_unable_to_continue"));
       } finally {
         window.clearInterval(watchdogTimer);
       }
     } catch (e) {
+      if (myStream && currentStream !== myStream) return;
       // #3 修复：分析失败必须给出重试出口（与 chat 失败同形态）。
       // 有 sessionId 走续跑（服务端可能已完成/仍在跑），否则重发本次 URL。
       const failedSessionId = sessionId;
@@ -1520,10 +1523,12 @@
       setProgress("");
       IA.Runtime.setCancelVisible(false);
     } finally {
-      stopAnalysisTimer();
-      currentStream = null;
-      analyzeInProgress = false;
-      setAnalyzeBusy(false);
+      if (!myStream || currentStream === myStream) {
+        stopAnalysisTimer();
+        currentStream = null;
+        analyzeInProgress = false;
+        setAnalyzeBusy(false);
+      }
     }
   }
 
@@ -2245,14 +2250,12 @@
       conclusionCopyBtn.addEventListener("click", async function () {
         const conclusionText = (d.querySelector(".report-conclusion-text") || {}).textContent || "";
         if (!conclusionText) return;
-        try {
-          await navigator.clipboard.writeText(conclusionText);
+        const ok = await IA.copyToClipboard(conclusionText);
+        if (ok) {
           conclusionCopyBtn.classList.add("copied");
-          flashToast(t("copy_done"));
           setTimeout(function () { conclusionCopyBtn.classList.remove("copied"); }, 1600);
-        } catch (err) {
-          flashToast(t("copy_failed"));
         }
+        flashToast(ok ? t("copy_done") : t("copy_failed"));
       });
     }
 
@@ -2868,6 +2871,7 @@
         signal: chatAbortController.signal,
       });
       if (!resp.ok) {
+        if (resp.status === 401 || resp.status === 403) IA.notifyUnauthorized(resp.status);
         let detail = "";
         try { detail = (await resp.json()).detail || ""; } catch (e) { /* ignore */ }
         throw new Error(detail || t("error_unable_to_continue"));
@@ -2936,13 +2940,18 @@
         let buffer = "";
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done) {
+            buffer = drainBuffer(buffer + decoder.decode() + "\n\n");
+            break;
+          }
           buffer += decoder.decode(value, { stream: true });
           buffer = drainBuffer(buffer);
         }
         // 流结束但未收到 done 事件（网络中断等兜底）
         if (!finalized && assistantContent) {
           finalizeAssistant();
+        } else if (!finalized && !assistantContent && !stopped) {
+          throw new Error(t("error_unable_to_continue"));
         }
       }
     } catch (e) {
@@ -2967,8 +2976,9 @@
     } finally {
       if (IA.setTranscriptBusy) IA.setTranscriptBusy(false);
       if (watchdogTimer) clearInterval(watchdogTimer);
-      // 刷新尚未渲染的剩余 delta
-      if (pendingRender && chatSessionId === sessionId) {
+      if (renderTimer !== null) { clearTimeout(renderTimer); renderTimer = null; }
+      // 刷新尚未渲染的剩余 delta（已终态时不覆写）
+      if (pendingRender && !finalized && chatSessionId === sessionId) {
         pendingRender = false;
         renderAssistantContent();
       }
@@ -3281,14 +3291,14 @@
       autoResizeTextarea(chatInputEl);
     });
     chatInputEl.addEventListener("keydown", function (event) {
-      // Enter 发送 / Shift+Enter 换行（textarea 原生支持换行）
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      // Enter 发送 / Shift+Enter 换行（中文输入法组字期间不拦截）
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
         chat();
       }
     });
     document.getElementById("issueUrl").addEventListener("keydown", function (event) {
-      if (event.key === "Enter") {
+      if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
         IA.analyze ? IA.analyze() : analyze();
       }
@@ -3300,7 +3310,7 @@
     document.addEventListener("keydown", function (event) {
       const mod = event.ctrlKey || event.metaKey;
       if (!mod) return;
-      if (event.key === "Enter") {
+      if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
         // Cmd/Ctrl+Enter 在任何位置都触发发送（仅当 chat 可用时）
         const inputBar = document.getElementById("input-bar");
         if (inputBar && inputBar.style.display !== "none" && !chatInProgress) {
@@ -3347,25 +3357,22 @@
       if (split) split.style.display = view === "split" ? "" : "none";
     });
 
-    // ESC 关闭报告（H7 修复：对话框打开时让原生 ESC 优先关闭对话框，不叠加关闭报告）
+    // ESC 关闭报告或移动端历史抽屉（对话框/浮层打开时让上层先处理，不叠加关闭）
     document.addEventListener("keydown", function (event) {
       if (event.key !== "Escape") return;
       const dialog = document.getElementById("session-dialog");
       if (dialog && dialog.open) return;
-      // overlay 打开时让 enhancements.js 的统一 ESC 调度器处理，不叠加关闭报告
-      const palette = document.getElementById("command-palette");
-      const settings = document.getElementById("settings-panel");
-      const helpOverlay = document.getElementById("help-overlay");
-      const compareModal = document.getElementById("compare-modal");
-      if (
-        (palette && palette.getAttribute("aria-hidden") === "false") ||
-        (settings && settings.getAttribute("aria-hidden") === "false") ||
-        (helpOverlay && helpOverlay.getAttribute("aria-hidden") === "false") ||
-        (compareModal && compareModal.getAttribute("aria-hidden") === "false")
-      ) return;
-      if (document.getElementById("main").classList.contains("report-open")) {
-        toggleReport(false);
+      const overlayIds = ["command-palette", "settings-panel", "help-overlay", "compare-modal", "batch-modal"];
+      if (overlayIds.some(function (id) {
+        const el = document.getElementById(id);
+        return el && el.getAttribute("aria-hidden") === "false";
+      }) || document.getElementById("report-search-bar")) return;
+      const sidebar = document.getElementById("sidebar");
+      if (sidebar && sidebar.classList.contains("mobile-history-open")) {
+        toggleMobileHistory();
+        return;
       }
+      if (document.getElementById("main").classList.contains("report-open")) toggleReport(false);
     });
 
     // 对话框 ESC 关闭后清理状态

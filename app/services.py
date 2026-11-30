@@ -44,6 +44,9 @@ SESSION_ALREADY_RUNNING = "This session already has a running investigation. Wai
 # 否则后台 stale recovery 会把正在跑的调查误判成孤儿并抢走终态（返回 409）。
 _TOUCH_INTERVAL_SECONDS = 15.0
 
+# 持有脱离取消作用域的后台任务强引用，防止 GC 在完成前回收任务。
+_detached_tasks: set[asyncio.Task[None]] = set()
+
 
 class InvestigationGate:
     """调查并发闸门：计数 + 微锁，``try_acquire`` 绝不排队等待。
@@ -321,8 +324,10 @@ async def mark_stream_interrupted(manager: SessionManager, session_id: str, star
         await manager.save(session)
     except asyncio.CancelledError:
         # 落库途中被取消：把终态写入后台任务，确保它不随当前任务一起被取消。
-        # 调度后立即重抛 CancelledError，维持外层取消传播链。
-        asyncio.create_task(_persist_interrupted_detached(manager, session_id, started_at))
+        # 调度后保留强引用并立即重抛 CancelledError，维持外层取消传播链。
+        task = asyncio.create_task(_persist_interrupted_detached(manager, session_id, started_at))
+        _detached_tasks.add(task)
+        task.add_done_callback(_detached_tasks.discard)
         raise
     except SessionConflictError:
         logger.warning("SessionConflictError while marking stream interrupted for session %s", session_id)

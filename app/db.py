@@ -106,15 +106,21 @@ async def get_db(path: str) -> aiosqlite.Connection:
         p.parent.mkdir(parents=True, exist_ok=True)
         conn = await aiosqlite.connect(str(p))
         db_key = str(p.resolve())
-    conn.row_factory = aiosqlite.Row
-    await conn.execute("PRAGMA journal_mode=WAL")
-    await conn.execute("PRAGMA foreign_keys=ON")
-    await conn.executescript(SCHEMA)
-    await _migrate_sessions(conn)
-    await _migrate_report_enrichment_once(conn, db_key)
-    await _ensure_performance_indexes(conn)
-    await conn.commit()
-    return conn
+    try:
+        conn.row_factory = aiosqlite.Row
+        await conn.execute("PRAGMA busy_timeout=5000")
+        await conn.execute("PRAGMA journal_mode=WAL")
+        await conn.execute("PRAGMA synchronous=NORMAL")
+        await conn.execute("PRAGMA foreign_keys=ON")
+        await conn.executescript(SCHEMA)
+        await _migrate_sessions(conn)
+        await _migrate_report_enrichment_once(conn, db_key)
+        await _ensure_performance_indexes(conn)
+        await conn.commit()
+        return conn
+    except BaseException:
+        await conn.close()
+        raise
 
 
 async def _ensure_performance_indexes(conn: aiosqlite.Connection) -> None:

@@ -190,23 +190,31 @@ async def chat_stream(
 
             chat_iter = agent.chat_stream(session, body.message).__aiter__()
             heartbeats = _iter_events_with_heartbeat(chat_iter, timeout=15.0)
-            async for item in heartbeats:
-                if isinstance(item, _HeartbeatSentinel):
-                    yield ": keepalive\n\n"
-                    # 心跳顺带刷新活跃时间（与 /stream 对齐）：否则长时间追问会被
-                    # 后台 stale recovery 判成孤儿，抢走终态并把 409 甩给用户。
-                    try:
-                        await session_mgr.touch(session.session_id)
-                    except Exception:
-                        logger.debug("touch failed for session %s", session.session_id)
-                    continue
-                event = item
-                # 跟踪 error 事件：agent.chat_stream 吞掉异常并 yield error，
-                # 不走 except 分支，需要据此决定最终状态
-                if isinstance(event, dict) and event.get("type") == "error":
-                    chat_error_received = True
-                payload = json.dumps(event, ensure_ascii=False)
-                yield f"data: {payload}\n\n"
+            try:
+                async for item in heartbeats:
+                    if isinstance(item, _HeartbeatSentinel):
+                        yield ": keepalive\n\n"
+                        # 心跳顺带刷新活跃时间（与 /stream 对齐）：否则长时间追问会被
+                        # 后台 stale recovery 判成孤儿，抢走终态并把 409 甩给用户。
+                        try:
+                            await session_mgr.touch(session.session_id)
+                        except Exception:
+                            logger.debug("touch failed for session %s", session.session_id)
+                        continue
+                    event = item
+                    # 跟踪 error 事件：agent.chat_stream 吞掉异常并 yield error，
+                    # 不走 except 分支，需要据此决定最终状态
+                    if isinstance(event, dict) and event.get("type") == "error":
+                        chat_error_received = True
+                    payload = json.dumps(event, ensure_ascii=False)
+                    yield f"data: {payload}\n\n"
+            finally:
+                # 显式关闭心跳包装器与底层流（与 /stream 对齐），客户端断连或提前退出时
+                # 立刻取消底层 LLM 流而不是等 GC。
+                await heartbeats.aclose()
+                aclose = getattr(chat_iter, "aclose", None)
+                if callable(aclose):
+                    await aclose()
             # 流结束：根据是否收到 error 事件决定最终状态
             async with session.lock:
                 session.metrics["duration_ms"] = round((monotonic() - started_at) * 1000)

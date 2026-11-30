@@ -19,8 +19,9 @@ from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.datastructures import MutableHeaders
 from starlette.middleware.gzip import GZipMiddleware
-from starlette.types import Scope
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.auth import AuthMiddleware
 from app.build import get_build_id
@@ -180,13 +181,50 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await github_client.aclose()
 
 
+_SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "SAMEORIGIN"),
+    ("Referrer-Policy", "strict-origin-when-cross-origin"),
+)
+
+_FAVICON_SVG = (
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>"
+    "<rect width='32' height='32' rx='7' fill='#1f6feb'/>"
+    "<circle cx='16' cy='16' r='9.5' fill='none' stroke='#ffffff' stroke-width='2.5'/>"
+    "<circle cx='16' cy='16' r='3' fill='#ffffff'/>"
+    "</svg>"
+)
+
+
+class SecurityHeadersMiddleware:
+    """Pure-ASGI middleware attaching baseline security headers without buffering SSE."""
+
+    def __init__(self, asgi_app: ASGIApp) -> None:
+        self.app = asgi_app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                for name, value in _SECURITY_HEADERS:
+                    headers.setdefault(name, value)
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
 app = FastAPI(title="GitHub Issue Agent", version="0.6.0", lifespan=lifespan)
 
-# 中间件执行顺序：后添加的先执行（洋葱模型外层）。GZip 只包装响应；
-# 请求随后先经过 Auth，确保未认证请求不会消耗合法用户的限流配额。
+# 中间件执行顺序：后添加的先执行（洋葱模型外层）。安全头在最外层确保错误响应也带头；
+# GZip 仅压缩可压缩响应；请求先经过 Auth，确保未认证请求不消耗合法用户的限流配额。
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(AuthMiddleware)
-app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=6)
+app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=5)
+app.add_middleware(SecurityHeadersMiddleware)
 
 app.include_router(analysis.router)
 app.include_router(chat.router)
@@ -228,12 +266,21 @@ async def circuit_breaker_handler(request: Request, error: CircuitBreakerOpenErr
     return JSONResponse(status_code=503, content={"detail": str(error)})
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> Response:
+    return Response(
+        content=_FAVICON_SVG,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 @app.get("/health")
-async def health() -> dict[str, object]:
+async def health(request: Request) -> JSONResponse:
     settings = get_settings()
     # auth_enabled / write_mode 让前端（与运维脚本）能判断当前实例的安全姿态，
     # 而不是靠猜：未开认证时 UI 可以提前提示，而不是等第一次请求 401。
-    return {
+    payload: dict[str, object] = {
         "status": "ok",
         "app": "issue-agent",
         "build_id": get_build_id(),
@@ -241,6 +288,14 @@ async def health() -> dict[str, object]:
         "write_mode": settings.write_mode,
         "patch_validation_enabled": settings.patch_validation_enabled,
     }
+    manager = getattr(request.app.state, "session_manager", None)
+    if manager is not None and hasattr(manager, "health_check"):
+        db_health = await manager.health_check()
+        payload["db"] = db_health
+        if not db_health.get("ok", False):
+            payload["status"] = "degraded"
+            return JSONResponse(status_code=503, content=payload)
+    return JSONResponse(status_code=200, content=payload)
 
 
 @app.get("/i18n")
@@ -262,4 +317,5 @@ async def root(request: Request):
             "frontend_strings": get_frontend_strings(settings.language),
             "build_id": get_build_id(),
         },
+        headers={"Cache-Control": "no-cache"},
     )

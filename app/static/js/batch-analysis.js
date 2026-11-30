@@ -219,6 +219,7 @@
   function open() {
     const overlay = buildOverlay();
     overlay.setAttribute("aria-hidden", "false");
+    document.body.classList.add("modal-open");
     if (!state.batchId) {
       state.batchId = storedBatchId() || null;
     }
@@ -238,6 +239,7 @@
     if (!state.overlay) return;
     stopPolling();
     state.overlay.setAttribute("aria-hidden", "true");
+    document.body.classList.remove("modal-open");
     const trigger = el("batch-open-btn");
     if (trigger) trigger.focus();
   }
@@ -636,6 +638,13 @@
     const trigger = el("batch-open-btn");
     if (!trigger) return;
     trigger.addEventListener("click", open);
+    // 无论焦点落在何处，按 Escape 都能关闭已打开的批量分析弹窗
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && state.overlay && state.overlay.getAttribute("aria-hidden") === "false") {
+        event.preventDefault();
+        close();
+      }
+    });
     // 后台标签页暂停渲染/定时器：切回时立刻补一次进度，避免看起来卡住
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "visible" && state.batchId && state.overlay &&
