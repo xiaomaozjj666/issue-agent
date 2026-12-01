@@ -1090,3 +1090,147 @@ test("guards IME composition on Enter and stacks overlays above fullscreen repor
   await expect(page.locator("#command-palette")).toHaveAttribute("aria-hidden", "true");
   await expect(page.locator("#report-panel")).toHaveClass(/fullscreen/);
 });
+
+test("renders patch audit scorecard, red-green validation card, and source truncation pill across themes", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("ds-theme", "light"));
+  await page.emulateMedia({ reducedMotion: "reduce" });
+
+  const enrichedReport = {
+    ...report,
+    patch_audit: {
+      applicability: "verified",
+      files_touched: ["src/a #1.py", "tests/test_a.py"],
+      hunk_count: 2,
+      added_lines: 12,
+      removed_lines: 4,
+      unread_files: [],
+      protected_paths: [],
+      security_sensitive: true,
+      has_test_changes: true,
+      blast_radius_tier: "medium",
+      review_effort: 3,
+      warnings: ["Patch touches security-sensitive code or modules; careful manual review required."],
+    },
+    patch_validation: {
+      status: "passed",
+      summary: "Before-patch test failed and after-patch + regression suites passed.",
+      repository_path: "/repo/widget",
+      base_sha: "abc1234def567890",
+      patch_sha256: "0".repeat(64),
+      before_patch: {
+        command: "pytest tests/test_a.py",
+        phase: "before_patch",
+        status: "failed",
+        exit_code: 1,
+        duration_ms: 420,
+        timeout_seconds: 120,
+        stdout: "FAILED tests/test_a.py::test_escape",
+        stderr: "AssertionError: unencoded path",
+        stdout_truncated: false,
+        stderr_truncated: false,
+      },
+      after_patch: {
+        command: "pytest tests/test_a.py",
+        phase: "after_patch",
+        status: "passed",
+        exit_code: 0,
+        duration_ms: 380,
+        timeout_seconds: 120,
+        stdout: "1 passed in 0.38s",
+        stderr: "",
+        stdout_truncated: false,
+        stderr_truncated: false,
+      },
+      regressions: [
+        {
+          command: "pytest tests/",
+          phase: "regression",
+          status: "passed",
+          exit_code: 0,
+          duration_ms: 1450,
+          timeout_seconds: 120,
+          stdout: "42 passed",
+          stderr: "",
+          stdout_truncated: false,
+          stderr_truncated: false,
+        },
+      ],
+      workspace_cleaned: true,
+      error: null,
+    },
+    source_coverage: [
+      {
+        path: "src/a #1.py",
+        truncated: true,
+        original_lines: 640,
+        original_chars: 28000,
+        captured_chars: 16000,
+        included_ranges: [
+          { start: 1, end: 120 },
+          { start: 520, end: 640 },
+        ],
+        omitted_ranges: [{ start: 121, end: 519 }],
+      },
+    ],
+  };
+
+  await page.route("**/sessions?**", (route) => route.fulfill({ json: [summary("session-1", "路径解析失败")] }));
+  await page.route(/\/session\/session-1$/, (route) =>
+    route.fulfill({ json: { ...detail("session-1", "路径解析失败"), report: enrichedReport } }),
+  );
+
+  await page.goto("/");
+  await historyCard(page, 1).click();
+  await page.getByRole("button", { name: "查看完整报告" }).click();
+  await expect(page.getByRole("complementary", { name: "分析报告" })).toBeVisible();
+
+  // 1. Patch Audit Scorecard above #report-patch
+  const scorecard = page.locator(".patch-audit-card");
+  await expect(scorecard).toBeVisible();
+  await expect(scorecard).toContainText("补丁审计评分卡");
+  await expect(scorecard).toContainText("源码已核验");
+  await expect(scorecard).toContainText("3/5");
+  await expect(scorecard).toContainText("含测试变更");
+  await expect(scorecard).toContainText("安全敏感路径");
+  await expect(scorecard).toContainText("security-sensitive");
+
+  // 2. Red-Green Patch Validation Card with collapsible stdout/stderr
+  const valCard = page.locator(".patch-validation-card");
+  await expect(valCard).toBeVisible();
+  await expect(valCard).toContainText("本地红—绿补丁验证");
+  await expect(valCard).toContainText("红—绿通过");
+  await expect(valCard).toContainText("退出码 1");
+  await expect(valCard).toContainText("退出码 0");
+  await expect(valCard).toContainText("工作区已清理");
+  const firstOutputToggle = valCard.locator(".pv-exec-output-toggle").first();
+  await firstOutputToggle.click();
+  await expect(valCard).toContainText("AssertionError: unencoded path");
+
+  // 3. Source Truncation Disclosure Pill near #report-evidence
+  const covPill = page.locator(".source-coverage-pill");
+  await expect(covPill).toBeVisible();
+  await expect(covPill).toContainText("1 个源码文件存在截断");
+  await covPill.locator("summary").click();
+  await expect(covPill).toContainText("src/a #1.py");
+  await expect(covPill).toContainText("L121-L519");
+
+  // Verify WCAG AA accessibility across both light and dark themes
+  async function auditTheme(label) {
+    await page.addScriptTag({ path: AXE_PATH });
+    const violations = await page.evaluate(async () => {
+      const result = await window.axe.run(document.getElementById("report-panel"), { resultTypes: ["violations"] });
+      return result.violations.map((item) => ({
+        id: item.id,
+        impact: item.impact,
+        help: item.help,
+        targets: item.nodes.slice(0, 3).map((node) => node.target.join(" ")),
+      }));
+    });
+    expect(violations, `${label} 存在可及性违规：${JSON.stringify(violations, null, 2)}`).toEqual([]);
+  }
+
+  await auditTheme("信任卡（浅色）");
+  await page.click("#theme-toggle-btn");
+  await page.waitForTimeout(300);
+  await auditTheme("信任卡（深色）");
+});

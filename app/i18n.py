@@ -25,13 +25,14 @@ STRINGS = {
     "zh": {
         "system_prompt_investigate": (
             "你是一位资深软件工程师，正在调查一个 GitHub issue。\n"
-            "你可以使用以下工具探索代码库：read_file, list_directory, search_files, search_code,\n"
+            "你可以使用以下工具探索代码库：read_file, get_file_outline, list_directory, search_files, search_code,\n"
             "grep_content, get_file_history, list_branches, get_file_at_commit。\n\n"
             "工具调用策略（按优先级）：\n"
             "1. search_code 定位符号/错误消息所在文件\n"
-            "2. read_file 读取并验证代码逻辑\n"
-            "3. grep_content 在已读文件中精确定位行号\n"
-            "4. get_file_history 查看相关变更历史\n"
+            "2. 对大文件先用 get_file_outline 查看类/函数结构与行号范围（不消耗已读文件配额），再精准调用 read_file(path, start_line, end_line)\n"
+            "3. read_file 读取并验证代码逻辑\n"
+            "4. grep_content 在已读文件中精确定位行号\n"
+            "5. get_file_history 查看相关变更历史\n"
             "避免重复 list_directory 或 search_files 已能确定的信息。\n\n"
             "调查流程：\n"
             "1. 仔细阅读 issue 描述和评论\n"
@@ -142,13 +143,15 @@ STRINGS = {
     "en": {
         "system_prompt_investigate": (
             "You are a senior software engineer investigating a GitHub issue.\n"
-            "You have tools: read_file, list_directory, search_files, search_code,\n"
+            "You have tools: read_file, get_file_outline, list_directory, search_files, search_code,\n"
             "grep_content, get_file_history, list_branches, get_file_at_commit.\n\n"
             "Tool-calling strategy (by priority):\n"
             "1. search_code to locate symbols/error messages across the repository\n"
-            "2. read_file to examine and verify code logic\n"
-            "3. grep_content to pinpoint exact line numbers in already-read files\n"
-            "4. get_file_history to understand recent changes\n"
+            "2. Use get_file_outline on large files to inspect classes/functions and exact line ranges "
+            "(without consuming full-read file quota), then call read_file(path, start_line, end_line)\n"
+            "3. read_file to examine and verify code logic\n"
+            "4. grep_content to pinpoint exact line numbers in already-read files\n"
+            "5. get_file_history to understand recent changes\n"
             "Avoid redundant list_directory or search_files when search_code can answer directly.\n\n"
             "Investigation process:\n"
             "1. Read the issue description and comments carefully\n"
@@ -862,6 +865,7 @@ _FRONTEND_STRINGS = {
         "downloaded_file": "已下载 {filename}",
         "report_ready_hint": "报告已生成，点「查看报告」查看。",
         "tool_read_file": "读取文件",
+        "tool_get_file_outline": "查看文件结构",
         "tool_search_code": "搜索代码",
         "tool_grep_content": "内容检索",
         "tool_list_directory": "浏览目录",
@@ -911,6 +915,44 @@ _FRONTEND_STRINGS = {
         "compare_confidence": "置信度",
         "compare_empty": "至少选择 2 个会话才能对比",
         "compare_selected": "对比所选",
+        "patch_audit_title": "补丁审计评分卡",
+        "patch_applicability_verified": "源码已核验",
+        "patch_applicability_mismatch": "上下文不匹配",
+        "patch_applicability_unverified": "未核验",
+        "patch_applicability_invalid_diff": "补丁格式异常",
+        "patch_audit_blast_radius": "波及等级",
+        "blast_tier_small": "小",
+        "blast_tier_medium": "中",
+        "blast_tier_large": "大",
+        "patch_audit_effort": "评审工作量",
+        "patch_audit_effort_score": "{score}/5",
+        "patch_audit_files_churn": "{files} 个文件 · +{added} −{removed}",
+        "patch_audit_tests_included": "含测试变更",
+        "patch_audit_tests_missing": "未含测试",
+        "patch_audit_security": "安全敏感路径",
+        "patch_val_title": "本地红—绿补丁验证",
+        "patch_val_status_passed": "红—绿通过",
+        "patch_val_status_failed": "验证失败",
+        "patch_val_status_not_reproduced": "未复现问题",
+        "patch_val_status_timeout": "执行超时",
+        "patch_val_status_error": "验证出错",
+        "patch_val_phase_before_patch": "补丁前（红）",
+        "patch_val_phase_after_patch": "补丁后（绿）",
+        "patch_val_phase_regression": "回归测试",
+        "patch_val_cmd_passed": "通过",
+        "patch_val_cmd_failed": "失败",
+        "patch_val_cmd_timeout": "超时",
+        "patch_val_cmd_not_run": "未运行",
+        "patch_val_exit_code": "退出码 {code}",
+        "patch_val_base_sha": "基准提交",
+        "patch_val_cleaned": "工作区已清理",
+        "patch_val_output": "查看命令输出",
+        "patch_val_stdout": "标准输出 (stdout)",
+        "patch_val_stderr": "错误输出 (stderr)",
+        "source_cov_label": "源码截断披露",
+        "source_cov_pill": "{count} 个源码文件存在截断（含未检视行区间）",
+        "source_cov_captured": "已捕获 {captured}/{total} 字符（共 {lines} 行）",
+        "source_cov_omitted": "未检视区间",
     },
     "en": {
         "doc_title": "GitHub Issue Agent",
@@ -1361,6 +1403,7 @@ _FRONTEND_STRINGS = {
         "downloaded_file": "Downloaded {filename}",
         "report_ready_hint": 'Report ready — tap "View report".',
         "tool_read_file": "Read file",
+        "tool_get_file_outline": "File outline",
         "tool_search_code": "Search code",
         "tool_grep_content": "Content search",
         "tool_list_directory": "List directory",
@@ -1410,6 +1453,44 @@ _FRONTEND_STRINGS = {
         "compare_confidence": "Confidence",
         "compare_empty": "Select at least 2 sessions to compare",
         "compare_selected": "Compare selected",
+        "patch_audit_title": "Patch audit scorecard",
+        "patch_applicability_verified": "Verified",
+        "patch_applicability_mismatch": "Context mismatch",
+        "patch_applicability_unverified": "Unverified",
+        "patch_applicability_invalid_diff": "Invalid diff",
+        "patch_audit_blast_radius": "Blast radius",
+        "blast_tier_small": "Small",
+        "blast_tier_medium": "Medium",
+        "blast_tier_large": "Large",
+        "patch_audit_effort": "Review effort",
+        "patch_audit_effort_score": "{score}/5",
+        "patch_audit_files_churn": "{files} file(s) · +{added} −{removed}",
+        "patch_audit_tests_included": "Tests included",
+        "patch_audit_tests_missing": "No test changes",
+        "patch_audit_security": "Security sensitive",
+        "patch_val_title": "Red-green patch validation",
+        "patch_val_status_passed": "Passed",
+        "patch_val_status_failed": "Failed",
+        "patch_val_status_not_reproduced": "Not reproduced",
+        "patch_val_status_timeout": "Timed out",
+        "patch_val_status_error": "Error",
+        "patch_val_phase_before_patch": "Before patch",
+        "patch_val_phase_after_patch": "After patch",
+        "patch_val_phase_regression": "Regression",
+        "patch_val_cmd_passed": "Passed",
+        "patch_val_cmd_failed": "Failed",
+        "patch_val_cmd_timeout": "Timeout",
+        "patch_val_cmd_not_run": "Not run",
+        "patch_val_exit_code": "exit {code}",
+        "patch_val_base_sha": "Base SHA",
+        "patch_val_cleaned": "Workspace cleaned",
+        "patch_val_output": "Command output",
+        "patch_val_stdout": "stdout",
+        "patch_val_stderr": "stderr",
+        "source_cov_label": "Source truncation disclosure",
+        "source_cov_pill": "{count} source file(s) truncated (omitted lines)",
+        "source_cov_captured": "{captured}/{total} chars captured ({lines} lines)",
+        "source_cov_omitted": "Omitted",
     },
 }
 

@@ -56,6 +56,7 @@ from app.provider import (
 from app.report_generator import ReportGenerator
 from app.reviewer import ReviewerAgent
 from app.sessions import Session
+from app.stuck_detector import StuckDetector
 from app.tools import ToolExecutor, get_tool_definitions, parse_tool_call
 
 logger = logging.getLogger(__name__)
@@ -218,7 +219,7 @@ class IssueAgent:
 
             tools = get_tool_definitions(self.settings)
             client = self._get_client()
-            duplicate_tool_rounds = 0
+            stuck_detector = StuckDetector(max_exact_repeat_rounds=self.settings.max_duplicate_tool_rounds)
             exploration_started = monotonic()
             for iteration in range(self.settings.max_agent_iterations):
                 # L3：调查总时长上限检测，在每轮迭代前检查，超时即抛出
@@ -290,16 +291,21 @@ class IssueAgent:
                     yield tool_result_event(name, result)
                     messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
 
-                if duplicate_count == len(parsed_calls):
-                    duplicate_tool_rounds += 1
-                    if duplicate_tool_rounds >= self.settings.max_duplicate_tool_rounds:
-                        logger.info(
-                            "Stopping exploration after %d exact-repeat tool rounds",
-                            duplicate_tool_rounds,
-                        )
-                        break
-                else:
-                    duplicate_tool_rounds = 0
+                stuck = stuck_detector.record_round(
+                    [(name, args) for _tc, name, args in parsed_calls],
+                    results,
+                    duplicate_count=duplicate_count,
+                )
+                if stuck is not None:
+                    if session is not None:
+                        session.metrics["stuck_reason"] = stuck.reason
+                    logger.info(
+                        "Stopping exploration (%s after %d rounds): %s",
+                        stuck.reason,
+                        stuck.rounds,
+                        stuck.detail,
+                    )
+                    break
             else:
                 logger.warning("Agent reached max iterations (%d)", self.settings.max_agent_iterations)
 
@@ -530,6 +536,7 @@ class IssueAgent:
             raise
         async with github:
             try:
+                stuck_detector = StuckDetector(max_exact_repeat_rounds=self.settings.max_duplicate_tool_rounds)
                 for _ in range(self.settings.max_agent_iterations):
                     self._enforce_cost_budget(session)
                     record_model_request(session.metrics, "chat")
@@ -621,9 +628,24 @@ class IssueAgent:
                         yield {"type": "tool_call", "name": name, "args": args}
                         tool_specs.append((entry["id"], name, args))
 
-                    results, _duplicate = await self._chat_execute_tools(executor, session, tool_specs, messages)
+                    results, duplicate_count = await self._chat_execute_tools(executor, session, tool_specs, messages)
                     for (_tc_id, name, _args), result in zip(tool_specs, results, strict=True):
                         yield {"type": "tool_result", "name": name, "preview": result[:1200]}
+
+                    stuck = stuck_detector.record_round(
+                        [(name, args) for _tc_id, name, args in tool_specs],
+                        results,
+                        duplicate_count=duplicate_count,
+                    )
+                    if stuck is not None:
+                        session.metrics["stuck_reason"] = stuck.reason
+                        logger.info(
+                            "Stopping chat stream loop (%s after %d rounds): %s",
+                            stuck.reason,
+                            stuck.rounds,
+                            stuck.detail,
+                        )
+                        break
 
                 # 达到迭代上限：追加一条 assistant 消息收尾，
                 # 避免上下文以未完成的 tool_call 结尾导致下次 API 报错
@@ -654,6 +676,7 @@ class IssueAgent:
             raise
         async with github:
             try:
+                stuck_detector = StuckDetector(max_exact_repeat_rounds=self.settings.max_duplicate_tool_rounds)
                 for _ in range(self.settings.max_agent_iterations):
                     self._enforce_cost_budget(session)
                     record_model_request(session.metrics, "chat")
@@ -675,7 +698,21 @@ class IssueAgent:
                         )
 
                     tool_specs = [(tc.id, *parse_tool_call(tc)) for tc in msg.tool_calls]
-                    await self._chat_execute_tools(executor, session, tool_specs, messages)
+                    results, duplicate_count = await self._chat_execute_tools(executor, session, tool_specs, messages)
+                    stuck = stuck_detector.record_round(
+                        [(name, args) for _tc_id, name, args in tool_specs],
+                        results,
+                        duplicate_count=duplicate_count,
+                    )
+                    if stuck is not None:
+                        session.metrics["stuck_reason"] = stuck.reason
+                        logger.info(
+                            "Stopping chat loop (%s after %d rounds): %s",
+                            stuck.reason,
+                            stuck.rounds,
+                            stuck.detail,
+                        )
+                        break
             except BaseException:
                 # 先回滚再 finalize：finalize 的 trim 会使 turn_start 索引偏移（见 _chat_stream）
                 del session.messages[turn_start:]

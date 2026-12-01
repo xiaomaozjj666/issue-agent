@@ -21,6 +21,7 @@ from typing import Any
 from app.config import Settings
 from app.github import GitHubClient, GitHubFileSkipped
 from app.models import IssueData
+from app.repo_map import extract_file_outline, format_omitted_outline, format_outline
 from app.source_context import SourceSample, iter_source_lines, render_numbered_source, sample_source
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,7 @@ _FOCUS_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{3,}")
 _DUPLICATE_TOOL_RESULT = "Duplicate tool call skipped; the unchanged result is already present in the conversation."
 _PARALLEL_SAFE_TOOLS = {
     "read_file",
+    "get_file_outline",
     "list_directory",
     "search_files",
     "search_code",
@@ -81,6 +83,24 @@ _READ_ONLY_TOOLS = [
                     "path": {"type": "string", "description": "File path in the repository"},
                     "start_line": {"type": "integer", "description": "Start line (1-based), optional"},
                     "end_line": {"type": "integer", "description": "End line (1-based, inclusive), optional"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_file_outline",
+            "description": (
+                "Inspect the structural symbol outline (classes, functions, methods, types) of a repository "
+                "file with exact 1-based line ranges (Lstart-Lend), without consuming full-file read quota. "
+                "Use this on large files before surgical read_file(path, start_line, end_line)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "File path in the repository"},
                 },
                 "required": ["path"],
             },
@@ -505,11 +525,12 @@ class ToolExecutor:
             remaining = self._max_total_context_chars - self._cached_chars
             if remaining <= 0:
                 return "Source context limit reached; use files already read."
-            source = await self._github.get_file(self._issue, path)
+            if full_content is None:
+                source = await self._github.get_file(self._issue, path)
+                full_content = source.content
             fetched_in_call = True
             # 并发预读场景下，await 期间其它协程可能已消耗预算，必须重新校验。
             # asyncio 单线程模型保证此同步块原子执行，不会再次被协程切换打断。
-            full_content = source.content
             if path not in self._file_cache:
                 if len(self.files_read) >= self._max_files:
                     return f"File limit reached ({self._max_files}); use files already read."
@@ -570,7 +591,25 @@ class ToolExecutor:
             return self._limit_tool_context(result)
 
         result = render_numbered_source(self._file_cache[path])
+        cached_sample = self._source_samples.get(path)
+        if cached_sample is not None and cached_sample.omitted_ranges and path in self._source_documents:
+            omitted_outline = format_omitted_outline(path, self._source_documents[path], cached_sample.omitted_ranges)
+            if omitted_outline:
+                result = f"{result}\n\n{omitted_outline}"
         return self._limit_tool_context(result)
+
+    async def _tool_get_file_outline(self, path: str) -> str:
+        """Extract a compact AST/symbol outline without consuming full-read file quota."""
+        path = self._normalize_file_path(path)
+        content = self._source_documents.get(path)
+        if content is None:
+            content = self._file_cache.get(path)
+        if content is None:
+            source = await self._github.get_file(self._issue, path)
+            content = source.content
+            self._source_documents[path] = content
+        symbols = extract_file_outline(path, content)
+        return format_outline(path, symbols, total_lines=content.count("\n") + 1)
 
     def _issue_focus_ranges(self, content: str) -> list[tuple[int, int]]:
         """Promote source lines related to issue identifiers, with local context."""
@@ -609,12 +648,31 @@ class ToolExecutor:
             raise ValueError("File path is not present in the repository tree")
         return normalized
 
+    def _budget_hint(self) -> str:
+        """Return a single-line ACI budget hint when file slots or context run low."""
+        remaining_files = self._max_files - len(self.files_read)
+        remaining_ctx = max(self._max_total_context_chars - self._tool_context_chars, 0)
+        low_files = bool(self.files_read) and remaining_files <= 1
+        low_ctx = self._max_total_context_chars > 0 and remaining_ctx * 10 < self._max_total_context_chars
+        if low_files and low_ctx:
+            pct = round(remaining_ctx * 100 / self._max_total_context_chars)
+            return f"[Budget: {len(self.files_read)}/{self._max_files} files read, {pct}% context left; summarize soon]"
+        if low_files:
+            return f"[Budget: {len(self.files_read)}/{self._max_files} files read; summarize soon]"
+        if low_ctx:
+            pct = round(remaining_ctx * 100 / self._max_total_context_chars)
+            return f"[Budget: {pct}% context left; summarize soon]"
+        return ""
+
     def _limit_tool_context(self, result: str) -> str:
         remaining = self._max_total_context_chars - self._tool_context_chars
         if remaining <= 0:
             return "Source context limit reached; use files already read."
         limited = result[:remaining]
         self._tool_context_chars += len(limited)
+        hint = self._budget_hint()
+        if hint:
+            return f"{limited}\n{hint}"
         return limited
 
     async def _tool_list_directory(self, path: str = "") -> str:

@@ -110,6 +110,7 @@ def test_three_aligned_evidence_allow_high_confidence() -> None:
     )
     assert all(item.strength == "strong" for item in validated.evidence)
     assert validated.confidence == "high"
+    assert validated.patch_audit is None
 
 
 def test_repeated_references_from_one_file_cap_confidence_at_medium() -> None:
@@ -151,3 +152,25 @@ def test_without_file_cache_keeps_legacy_behaviour() -> None:
     )
     assert all(item.strength == "strong" for item in validated.evidence)
     assert validated.confidence == "high"
+    assert validated.patch_audit is None
+
+
+def test_evidence_validator_populates_patch_audit_and_escalates_critical_risks() -> None:
+    report = _report(
+        evidence=[CodeReference(path="src/auth.py", lines="L1", reason="login_handler issue", strength="strong")],
+        root_cause="login_handler bug",
+    )
+    report.patch = (
+        "--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1 +1 @@\n-wrong_context\n+new_line\n"
+    )
+    validated = EvidenceValidator().validate(
+        report,
+        files_read=["src/auth.py"],
+        line_counts={"src/auth.py": 2},
+        file_cache={"src/auth.py": "def login_handler():\n    return 1\n"},
+    )
+    assert validated.patch_audit is not None
+    assert validated.patch_audit.protected_paths == [".github/workflows/ci.yml"]
+    assert validated.patch_audit.unread_files == [".github/workflows/ci.yml"]
+    assert any("protected path" in r for r in validated.risks)
+    assert any("not read during investigation" in r for r in validated.risks)

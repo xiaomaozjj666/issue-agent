@@ -335,6 +335,7 @@
     "downloaded_file": "Downloaded {filename}",
     "report_ready_hint": "Report ready — tap \"View report\".",
     "tool_read_file": "Read file",
+    "tool_get_file_outline": "File outline",
     "tool_search_code": "Search code",
     "tool_grep_content": "Content search",
     "tool_list_directory": "List directory",
@@ -343,6 +344,44 @@
     "tool_list_branches": "List branches",
     "tool_get_file_at_commit": "Read file at commit",
     "tool_create_pull_request": "Prepare PR proposal",
+    "patch_audit_title": "Patch audit scorecard",
+    "patch_applicability_verified": "Verified",
+    "patch_applicability_mismatch": "Context mismatch",
+    "patch_applicability_unverified": "Unverified",
+    "patch_applicability_invalid_diff": "Invalid diff",
+    "patch_audit_blast_radius": "Blast radius",
+    "blast_tier_small": "Small",
+    "blast_tier_medium": "Medium",
+    "blast_tier_large": "Large",
+    "patch_audit_effort": "Review effort",
+    "patch_audit_effort_score": "{score}/5",
+    "patch_audit_files_churn": "{files} file(s) · +{added} −{removed}",
+    "patch_audit_tests_included": "Tests included",
+    "patch_audit_tests_missing": "No test changes",
+    "patch_audit_security": "Security sensitive",
+    "patch_val_title": "Red-green patch validation",
+    "patch_val_status_passed": "Passed",
+    "patch_val_status_failed": "Failed",
+    "patch_val_status_not_reproduced": "Not reproduced",
+    "patch_val_status_timeout": "Timed out",
+    "patch_val_status_error": "Error",
+    "patch_val_phase_before_patch": "Before patch",
+    "patch_val_phase_after_patch": "After patch",
+    "patch_val_phase_regression": "Regression",
+    "patch_val_cmd_passed": "Passed",
+    "patch_val_cmd_failed": "Failed",
+    "patch_val_cmd_timeout": "Timeout",
+    "patch_val_cmd_not_run": "Not run",
+    "patch_val_exit_code": "exit {code}",
+    "patch_val_base_sha": "Base SHA",
+    "patch_val_cleaned": "Workspace cleaned",
+    "patch_val_output": "Command output",
+    "patch_val_stdout": "stdout",
+    "patch_val_stderr": "stderr",
+    "source_cov_label": "Source truncation disclosure",
+    "source_cov_pill": "{count} source file(s) truncated (omitted lines)",
+    "source_cov_captured": "{captured}/{total} chars captured ({lines} lines)",
+    "source_cov_omitted": "Omitted",
   };
 
   function loadI18n() {
@@ -450,6 +489,7 @@
     };
     switch (safeClass(name)) {
       case "read_file":
+      case "get_file_outline":
       case "get_file_history":
         return first(["path", "file", "file_path"]);
       case "search_code":

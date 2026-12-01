@@ -51,7 +51,9 @@ class ReviewerAgent:
         deadline: float | None = None,
         source_coverage: list[dict] | None = None,
     ) -> ReviewOutcome:
-        original_payload = report.model_dump(exclude={"review_audit", "files_examined", "evidence_audit"})
+        original_payload = report.model_dump(
+            exclude={"review_audit", "files_examined", "evidence_audit", "patch_audit"}
+        )
         context = _build_review_context(
             issue,
             report,
@@ -163,7 +165,9 @@ class ReviewerAgent:
             file_cache=file_cache,
             source_coverage=source_coverage,
         )
-        reviewed_payload = outcome.report.model_dump(exclude={"review_audit", "files_examined", "evidence_audit"})
+        reviewed_payload = outcome.report.model_dump(
+            exclude={"review_audit", "files_examined", "evidence_audit", "patch_audit"}
+        )
         if outcome.verdict == "approved" and reviewed_payload != original_payload:
             outcome.verdict = "revised"
             finding = (

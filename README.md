@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/DeepSeek-LLM-4D6BFE" alt="DeepSeek" />
   <img src="https://img.shields.io/badge/Docker-ready-2496ED" alt="Docker" />
   <a href="https://github.com/xiaomaozjj666/issue-agent/actions/workflows/ci.yml"><img src="https://github.com/xiaomaozjj666/issue-agent/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <img src="https://img.shields.io/badge/tests-693%20passed-brightgreen" alt="693 项自动化测试通过" />
+  <img src="https://img.shields.io/badge/tests-731%20passed-brightgreen" alt="731 项自动化测试通过" />
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" />
 </p>
 
@@ -256,13 +256,16 @@ app/
   sse.py               SSE 流式心跳助手（慢步骤 shield 保活，绝不取消在途调查）
   events.py            SSE 事件类型定义（AgentEvent 序列化与解析）
   agent.py             IssueAgent：多阶段调查（获取 → 预读 → 探索 → 验证 → 报告 → 评审）
-  tools.py             工具定义与执行器（只读工具 + 可选的 create_pull_request 提案）
+  tools.py             工具定义与执行器（9 个只读工具 + 可选的 create_pull_request 提案）
+  repo_map.py          零依赖 AST / 符号大纲提取（get_file_outline 与截断区间符号提示）
+  stuck_detector.py    多模式死循环检测（exact_repeat / repeated_errors / budget / alternating）
   github.py            GitHub REST 客户端（重试、连接池、缓存、路径 / 树分析）
   provider.py          OpenAI 兼容 provider 的请求选项与流式解析
   circuit_breaker.py   LLM 供应商熔断器（CLOSED → OPEN → HALF_OPEN，连续失败快速失败）
   report_generator.py  结构化报告生成（多级重试 + 思考降级）
   reviewer.py          独立评审 Agent
-  evidence.py          确定性证据校验
+  evidence.py          确定性证据校验与补丁审计集成
+  patch_audit.py       确定性补丁卫生、上下文匹配、波及等级与评审工作量（1–5）评分卡
   json_utils.py        从模型响应文本中提取 JSON（剥离 markdown 代码块）
   errors.py            领域异常类型集中定义（避免模块间循环导入）
   retry.py             报告 / 评审共用的重试与思考降级策略
@@ -273,7 +276,7 @@ app/
   patch_validation.py  显式 opt-in 的本地红—绿执行、超时/截断与 worktree 清理
   cli.py               Rich 终端 CLI
   static/              前端 JS / CSS（无构建步骤；core / markdown / 计时器 /
-                       文件追踪 / 导出 / charts 等按职责拆分的 IIFE 模块）
+                       文件追踪 / 导出 / charts / pr-panel / patch-audit 等按职责拆分的 IIFE 模块）
   templates/           Web 页面模板
 tests/                 pytest 单元 / 集成测试
 e2e/                   Playwright 端到端测试

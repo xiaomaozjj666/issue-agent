@@ -137,6 +137,11 @@ _ENUM_DOMAINS: dict[str, set[str]] = {
     "likelihood": {"low", "medium", "high"},
     "strength": {"weak", "moderate", "strong"},
     "kind": {"code", "log", "test", "config", "docs"},
+    "patch_applicability": {"verified", "mismatch", "unverified", "invalid_diff"},
+    "blast_tier": {"small", "medium", "large"},
+    "patch_val_status": {"passed", "failed", "not_reproduced", "timeout", "error"},
+    "patch_val_phase": {"before_patch", "after_patch", "regression"},
+    "patch_val_cmd": {"passed", "failed", "timeout", "not_run"},
 }
 
 

@@ -173,6 +173,23 @@ class SourceCoverage(BaseModel):
     omitted_ranges: list[SourceLineRange] = Field(default_factory=list)
 
 
+class PatchAudit(BaseModel):
+    """Deterministic hygiene, applicability, blast-radius, and effort audit for ``report.patch``."""
+
+    applicability: Literal["verified", "mismatch", "unverified", "invalid_diff"]
+    files_touched: list[str] = Field(default_factory=list)
+    hunk_count: int = Field(default=0, ge=0)
+    added_lines: int = Field(default=0, ge=0)
+    removed_lines: int = Field(default=0, ge=0)
+    unread_files: list[str] = Field(default_factory=list)
+    protected_paths: list[str] = Field(default_factory=list)
+    security_sensitive: bool = False
+    has_test_changes: bool = False
+    blast_radius_tier: Literal["small", "medium", "large"] = "small"
+    review_effort: int = Field(default=1, ge=1, le=5)
+    warnings: list[str] = Field(default_factory=list)
+
+
 class AnalysisReport(BaseModel):
     summary: str
     root_cause: str
@@ -195,6 +212,10 @@ class AnalysisReport(BaseModel):
     impact: Impact | None = Field(default=None, description="Severity, likelihood, blast radius")
     reproduction: Reproduction | None = Field(default=None, description="Reproduction steps")
     fix_rationale: str = Field(default="", description="Reason for choosing this fix")
+    patch_audit: PatchAudit | None = Field(
+        default=None,
+        description="Deterministic applicability, hygiene, blast radius, and review effort audit for report.patch",
+    )
     patch_validation: PatchValidationEvidence | None = Field(
         default=None,
         description="Locally executed red-green and regression evidence; absent means not executed",
@@ -267,7 +288,7 @@ class SessionSummary(BaseModel):
     error_message: str | None = None
     archived: bool = False
     version: int = 0
-    metrics: dict[str, int | float] = Field(default_factory=dict)
+    metrics: dict[str, bool | int | float | str] = Field(default_factory=dict)
     created_at: str
     updated_at: str
     head_sha: str = ""

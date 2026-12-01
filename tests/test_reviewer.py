@@ -152,3 +152,36 @@ def test_legacy_report_without_review_metadata_remains_compatible() -> None:
     restored = AnalysisReport.model_validate(payload)
 
     assert restored.review_audit.status == "not_run"
+    assert restored.patch_audit is None
+
+
+async def test_reviewer_populates_patch_audit_without_spurious_revision(fake_client, fake_response, make_issue) -> None:
+    base = _report()
+    base.root_cause = "The parser returns an unstripped item at src/parser.py:L2."
+    base.evidence = [CodeReference(path="src/parser.py", lines="L2", reason="Returns raw item without stripping")]
+    base.patch = (
+        "--- a/src/parser.py\n"
+        "+++ b/src/parser.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " def parse(item):\n"
+        "-    return item\n"
+        "+    return item.strip()\n"
+    )
+    outcome_json = {
+        "verdict": "approved",
+        "summary": "Verified patch and evidence.",
+        "findings": [],
+        "report": base.model_dump(exclude={"review_audit", "evidence_audit", "files_examined", "patch_audit"}),
+    }
+    client = fake_client([fake_response(content=json.dumps(outcome_json))])
+    outcome = await ReviewerAgent(Settings(openai_api_key="test-key"), client).review(
+        issue=make_issue(),
+        report=base,
+        file_cache={"src/parser.py": "def parse(item):\n    return item\n"},
+        files_read=["src/parser.py"],
+        line_counts={"src/parser.py": 2},
+    )
+    assert outcome.verdict == "approved"
+    assert outcome.report.patch_audit is not None
+    assert outcome.report.patch_audit.applicability == "verified"
+    assert outcome.report.patch_audit.review_effort == 1

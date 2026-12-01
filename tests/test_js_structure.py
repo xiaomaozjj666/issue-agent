@@ -219,3 +219,36 @@ def test_batch_analysis_styles_exist() -> None:
     assert ".batch-surface" in css, "缺少批量分析弹层样式"
     assert ".batch-task-list" in css, "缺少批次任务列表样式"
     assert "@media (max-width: 640px)" in css and "max-height: none" in css, "缺少窄屏铺满视口规则"
+
+
+# ── 补丁审计与信任卡模块（PatchAudit）结构约束 ─────────────────────────
+
+_PATCH_AUDIT_JS = _JS_DIR / "patch-audit.js"
+
+
+def test_patch_audit_module_contract() -> None:
+    """patch-audit.js 必须走 IA.PatchAudit 命名空间、覆盖三类信任卡且无裸全局。"""
+    assert _PATCH_AUDIT_JS.exists(), "缺少 app/static/js/patch-audit.js 模块"
+    text = _PATCH_AUDIT_JS.read_text(encoding="utf-8")
+    assert "IA.PatchAudit" in text, "patch-audit.js 未暴露 IA.PatchAudit"
+    assert "patch_audit" in text and "patch_validation" in text and "source_coverage" in text
+    bare = re.findall(r"window\.(\w+)\s*=", text)
+    allowed = {"IssueAgent", "addEventListener", "removeEventListener"}
+    assert all(name in allowed for name in bare), f"patch-audit.js 引入了禁止的 window 裸全局：{bare}"
+
+
+def test_index_html_loads_patch_audit_after_pr_panel() -> None:
+    """index.html 必须在 pr-panel.js 之后加载 patch-audit.js。"""
+    html = (_TEMPLATES_DIR / "index.html").read_text(encoding="utf-8")
+    pr_pos = html.find("/static/js/pr-panel.js")
+    pa_pos = html.find("/static/js/patch-audit.js")
+    assert pr_pos != -1 and pa_pos != -1
+    assert pr_pos < pa_pos, "patch-audit.js 必须在 pr-panel.js 之后加载"
+
+
+def test_patch_audit_styles_exist() -> None:
+    """enhancements.css 必须包含三类信任卡的基础样式。"""
+    css = _ENHANCEMENTS_CSS.read_text(encoding="utf-8")
+    assert ".patch-audit-card" in css
+    assert ".patch-validation-card" in css
+    assert ".source-coverage-pill" in css

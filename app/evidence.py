@@ -5,6 +5,7 @@ from typing import Literal
 
 from app.i18n import t
 from app.models import AnalysisReport, CodeReference, SourceCoverage
+from app.patch_audit import audit_patch, critical_patch_warnings
 from app.source_context import extract_line_text
 
 LINE_RANGE = re.compile(r"^L(\d+)(?:-L?(\d+))?$")
@@ -220,4 +221,13 @@ class EvidenceValidator:
             warning = t("evidence_unsupported")
             if warning not in report.risks:
                 report.risks.append(warning)
+
+        report.patch_audit = audit_patch(
+            report.patch,
+            files_read=files_read,
+            file_cache=file_cache,
+        )
+        for patch_warning in critical_patch_warnings(report.patch_audit):
+            if patch_warning not in report.risks:
+                report.risks.append(patch_warning)
         return report

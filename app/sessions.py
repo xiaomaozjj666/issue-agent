@@ -22,7 +22,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import aiosqlite
 
@@ -53,7 +53,7 @@ class Session:
     status: SessionStatus = "queued"
     phase: str = "queued"
     version: int = 0
-    metrics: dict[str, int | float] = field(default_factory=dict)
+    metrics: dict[str, Any] = field(default_factory=dict)
     cancel_requested: bool = False
     error_message: str | None = None
     archived_at: str | None = None

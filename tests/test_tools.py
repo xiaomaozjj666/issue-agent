@@ -575,3 +575,113 @@ async def test_parallel_ranges_of_same_file_only_consume_cache_budget_once() -> 
     assert results == ["L1: line1\nL2: line2", "L3: line3\nL4: line4"]
     assert executor.files_read == ["a.py"]
     assert executor.file_cache == {"a.py": content}
+
+
+async def test_get_file_outline_does_not_consume_read_quota_and_is_parallel_safe() -> None:
+    from app.tools import _PARALLEL_SAFE_TOOLS, get_tool_definitions
+
+    defs = get_tool_definitions(_SETTINGS)
+    names = [d["function"]["name"] for d in defs]
+    assert "get_file_outline" in names
+    assert len(names) == 9
+    assert "get_file_outline" in _PARALLEL_SAFE_TOOLS
+
+    source = "class Auth:\n    def check(self, tok: str) -> bool:\n        return bool(tok)\n"
+    github = _make_github({"src/auth.py": source, "src/other.py": "def run():\n    return 1\n"})
+    executor = ToolExecutor(github, _SETTINGS, _make_issue(), ["src/auth.py", "src/other.py"], max_files=1)
+
+    outline = await executor.execute("get_file_outline", {"path": "src/auth.py"})
+    assert "Outline for src/auth.py" in outline
+    assert "L1-L3 [class] Auth" in outline
+    assert "L2-L3 [method] Auth.check" in outline
+    # Must NOT consume full-read file quota or cache budget
+    assert executor.files_read == []
+    assert executor.file_cache == {}
+
+    # Subsequent read_file reuses cached _source_documents without a duplicate fetch
+    read_out = await executor.execute("read_file", {"path": "src/auth.py"})
+    assert "L1: class Auth:" in read_out
+    assert github.get_file.call_count == 1
+    assert executor.files_read == ["src/auth.py"]
+
+    # Rejects path traversal before any network call
+    bad = await executor.execute("get_file_outline", {"path": "../secrets.py"})
+    assert bad.startswith("Error:")
+
+    # Already-cached file via file_cache works without network fetch
+    cached_exec = ToolExecutor(
+        MagicMock(),
+        _SETTINGS,
+        _make_issue(),
+        ["src/cached.py"],
+        file_cache={"src/cached.py": "def preloaded():\n    return 1\n"},
+    )
+    cached_outline = await cached_exec.execute("get_file_outline", {"path": "src/cached.py"})
+    assert "preloaded" in cached_outline
+
+
+async def test_truncated_read_file_appends_omitted_symbol_outline() -> None:
+    lines = ["def head_func():", "    return 1"]
+    lines.extend(f"# padding line {i} " + ("x" * 20) for i in range(40))
+    lines.extend(["def hidden_middle_handler(req):", "    return req"])
+    lines.extend(f"# trailing pad {i} " + ("y" * 20) for i in range(40))
+    lines.extend(["def tail_func():", "    return 9"])
+    github = _make_github({"src/big.py": "\n".join(lines)})
+    executor = ToolExecutor(
+        github,
+        _SETTINGS,
+        _make_issue(),
+        ["src/big.py"],
+        max_file_chars=600,
+        max_total_context_chars=5_000,
+    )
+
+    result = await executor.execute("read_file", {"path": "src/big.py"})
+
+    assert "Omitted-range symbols in src/big.py" in result
+    assert "hidden_middle_handler" in result
+    # Cache itself stays clean source + omission markers (not polluted by outline hint)
+    assert "Omitted-range symbols" not in executor.file_cache["src/big.py"]
+
+
+async def test_aci_budget_hint_appended_when_file_slots_or_context_low() -> None:
+    github = _make_github({"a.py": "a = 1", "b.py": "b = 2", "c.py": "c = 3"})
+    executor = ToolExecutor(
+        github,
+        _SETTINGS,
+        _make_issue(),
+        ["a.py", "b.py", "c.py"],
+        max_files=2,
+        max_total_context_chars=10_000,
+    )
+    first = await executor.execute("read_file", {"path": "a.py"})
+    assert "[Budget: 1/2 files read; summarize soon]" in first
+
+    # Context < 10% left with plenty of file slots
+    small_ctx_github = _make_github({"a.py": "x" * 92})
+    ctx_exec = ToolExecutor(
+        small_ctx_github,
+        _SETTINGS,
+        _make_issue(),
+        ["a.py"],
+        max_files=12,
+        max_file_chars=100,
+        max_total_context_chars=100,
+    )
+    out = await ctx_exec.execute("read_file", {"path": "a.py"})
+    assert "[Budget:" in out
+    assert "context left; summarize soon]" in out
+
+    # Both file slots low and context low
+    both_exec = ToolExecutor(
+        small_ctx_github,
+        _SETTINGS,
+        _make_issue(),
+        ["a.py"],
+        max_files=1,
+        max_file_chars=100,
+        max_total_context_chars=100,
+    )
+    out_both = await both_exec.execute("read_file", {"path": "a.py"})
+    assert "[Budget: 1/1 files read," in out_both
+    assert "context left; summarize soon]" in out_both

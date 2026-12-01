@@ -222,6 +222,7 @@ async def test_investigation_stops_after_repeated_exact_tool_rounds(
 
     assert report.summary == "Parser bug"
     assert session.metrics["duplicate_tool_calls"] == 2
+    assert session.metrics["stuck_reason"] == "exact_repeat"
     assert session.metrics["exploration_model_calls"] == 3
     assert session.metrics["report_model_calls"] == 1
     assert len(client.chat.completions.calls) == 4
@@ -972,3 +973,168 @@ async def test_chat_serializes_requests_for_same_session(make_agent, monkeypatch
     first, second = await asyncio.gather(agent.chat(session, "first"), agent.chat(session, "second"))
     assert [first.reply, second.reply] == ["first", "second"]
     assert maximum_active == 1
+
+
+async def test_investigation_stops_early_on_repeated_errors_loop(
+    fake_client, fake_response, fake_tool_call, monkeypatch
+) -> None:
+    monkeypatch.setattr("app.agent.GitHubClient", _MockGitHub)
+    bad_call = fake_tool_call("read_file", {"path": "src/nonexistent.py"})
+    report_data = {
+        "summary": "Missing file",
+        "root_cause": "Target file absent.",
+        "confidence": "low",
+        "evidence": [],
+        "proposed_changes": ["Verify path"],
+        "patch": None,
+        "tests": ["Check path"],
+        "risks": [],
+    }
+    client = fake_client(
+        [
+            fake_response(tool_calls=[bad_call]),
+            fake_response(tool_calls=[bad_call]),
+            fake_response(tool_calls=[bad_call]),
+            fake_response(content=json.dumps(report_data)),
+        ]
+    )
+    agent = IssueAgent(
+        Settings(openai_api_key="test-key", max_agent_iterations=10, independent_review=False),
+        client=client,
+    )
+    session = Session(session_id="err-loop", issue_url="https://github.com/acme/widget/issues/1")
+
+    report = await agent.investigate("https://github.com/acme/widget/issues/1", session=session)
+
+    assert report.summary == "Missing file"
+    assert session.metrics["stuck_reason"] == "repeated_errors"
+    assert session.metrics["exploration_model_calls"] == 3
+    assert len(client.chat.completions.calls) == 4
+
+
+async def test_investigation_stops_early_on_budget_exhausted_loop(
+    fake_client, fake_response, fake_tool_call, monkeypatch
+) -> None:
+    class _MultiFileGitHub(_MockGitHub):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.get_tree = AsyncMock(return_value=["src/a.py", "src/b.py", "src/c.py", "src/d.py"])
+
+    monkeypatch.setattr("app.agent.GitHubClient", _MultiFileGitHub)
+    report_data = {
+        "summary": "Budget capped",
+        "root_cause": "Found in src/a.py.",
+        "confidence": "medium",
+        "evidence": [{"path": "src/a.py", "lines": "L1", "reason": "def parse"}],
+        "proposed_changes": ["Fix a.py"],
+        "patch": None,
+        "tests": ["Test a.py"],
+        "risks": [],
+    }
+    client = fake_client(
+        [
+            fake_response(tool_calls=[fake_tool_call("read_file", {"path": "src/a.py"})]),
+            fake_response(tool_calls=[fake_tool_call("read_file", {"path": "src/b.py"})]),
+            fake_response(tool_calls=[fake_tool_call("read_file", {"path": "src/c.py"})]),
+            fake_response(content=json.dumps(report_data)),
+        ]
+    )
+    agent = IssueAgent(
+        Settings(
+            openai_api_key="test-key",
+            max_candidate_files=1,
+            max_agent_iterations=10,
+            independent_review=False,
+        ),
+        client=client,
+    )
+    session = Session(session_id="budget-loop", issue_url="https://github.com/acme/widget/issues/1")
+
+    report = await agent.investigate("https://github.com/acme/widget/issues/1", session=session)
+
+    assert report.summary == "Budget capped"
+    assert session.metrics["stuck_reason"] == "budget_exhausted_loop"
+    assert session.metrics["exploration_model_calls"] == 3
+    assert len(client.chat.completions.calls) == 4
+
+
+async def test_investigation_stops_early_on_alternating_cycle(
+    fake_client, fake_response, fake_tool_call, monkeypatch
+) -> None:
+    monkeypatch.setattr("app.agent.GitHubClient", _MockGitHub)
+    call_a = fake_tool_call("list_directory", {"path": ""})
+    call_b = fake_tool_call("search_files", {"query": "parser"})
+    report_data = {
+        "summary": "Alternating stopped",
+        "root_cause": "Cycle converged.",
+        "confidence": "low",
+        "evidence": [],
+        "proposed_changes": ["Inspect parser"],
+        "patch": None,
+        "tests": ["Check parser"],
+        "risks": [],
+    }
+    client = fake_client(
+        [
+            fake_response(tool_calls=[call_a]),
+            fake_response(tool_calls=[call_b]),
+            fake_response(tool_calls=[call_a]),
+            fake_response(tool_calls=[call_b]),
+            fake_response(content=json.dumps(report_data)),
+        ]
+    )
+    agent = IssueAgent(
+        Settings(
+            openai_api_key="test-key",
+            max_agent_iterations=10,
+            max_duplicate_tool_rounds=2,
+            independent_review=False,
+        ),
+        client=client,
+    )
+    session = Session(session_id="alt-cycle", issue_url="https://github.com/acme/widget/issues/1")
+
+    report = await agent.investigate("https://github.com/acme/widget/issues/1", session=session)
+
+    assert report.summary == "Alternating stopped"
+    assert session.metrics["stuck_reason"] == "alternating_cycle"
+    assert session.metrics["exploration_model_calls"] == 4
+    assert len(client.chat.completions.calls) == 5
+
+
+async def test_chat_and_chat_stream_terminate_early_on_stuck_loop(
+    make_agent, fake_client, fake_response, fake_tool_call, monkeypatch, make_issue
+) -> None:
+    monkeypatch.setattr("app.agent.GitHubClient", _MockGitHub)
+    from tests.conftest import _FakeStreamChunk
+
+    # Non-streaming chat: repeated failing calls stop after 3 iterations instead of 10
+    bad_tc = fake_tool_call("read_file", {"path": "src/missing.py"})
+    client_sync = fake_client([fake_response(tool_calls=[bad_tc]) for _ in range(10)])
+    agent_sync = make_agent(client=client_sync, settings_kwargs={"max_agent_iterations": 10})
+    sess_sync = Session(session_id="chat-stuck", issue_url="https://github.com/a/b/issues/1")
+    sess_sync.issue = make_issue()
+    sess_sync.tree = ["src/a.py"]
+
+    resp = await agent_sync.chat(sess_sync, "read missing")
+    assert sess_sync.metrics["stuck_reason"] == "repeated_errors"
+    assert sess_sync.metrics["chat_model_calls"] == 3
+    assert resp.reply
+
+    # Streaming chat: repeated exact duplicate calls stop after 3 iterations instead of 10
+    tc_delta = SimpleNamespace(
+        index=0,
+        id="call_1",
+        function=SimpleNamespace(name="list_directory", arguments='{"path": ""}'),
+    )
+    client_stream = fake_client([[_FakeStreamChunk(tool_calls=[tc_delta])] for _ in range(10)])
+    agent_stream = make_agent(client=client_stream, settings_kwargs={"max_agent_iterations": 10})
+    sess_stream = Session(session_id="stream-stuck", issue_url="https://github.com/a/b/issues/1")
+    sess_stream.issue = make_issue()
+    sess_stream.tree = ["src/a.py"]
+
+    events = [ev async for ev in agent_stream.chat_stream(sess_stream, "list again")]
+    dones = [e for e in events if e["type"] == "done"]
+    assert len(dones) == 1
+    assert sess_stream.metrics["stuck_reason"] == "exact_repeat"
+    assert sess_stream.metrics["chat_model_calls"] == 3
