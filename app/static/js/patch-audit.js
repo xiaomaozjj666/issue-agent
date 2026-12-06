@@ -31,6 +31,7 @@
     hasScorecard: false,
     hasValidation: false,
     hasCoveragePill: false,
+    hasVerificationCard: false,
   };
 
   function el(tag, className, text) {
@@ -400,6 +401,89 @@
     return details;
   }
 
+  function disprovalVariant(verdict) {
+    switch (String(verdict || "")) {
+      case "confirmed":
+        return "good";
+      case "needs_validation":
+        return "warn";
+      case "rejected":
+        return "danger";
+      default:
+        return "neutral";
+    }
+  }
+
+  function buildVerificationCard(disproval, ledger) {
+    const card = el("div", "patch-audit-card verification-proof-card");
+    card.setAttribute(WIDGET_ATTR, "verification");
+    card.setAttribute("role", "region");
+    card.setAttribute("aria-label", t("verification_proof_title"));
+
+    const head = el("div", "pa-card-head");
+    head.appendChild(el("div", "pa-card-title", t("verification_proof_title")));
+    if (disproval && disproval.verdict) {
+      const verdict = String(disproval.verdict);
+      const badge = el(
+        "span",
+        "pa-status-badge pa-tone-" + disprovalVariant(verdict),
+        enumLabel("disproval_verdict", verdict),
+      );
+      badge.setAttribute("data-disproval-verdict", verdict);
+      head.appendChild(badge);
+    }
+    card.appendChild(head);
+
+    const chips = el("div", "pa-chip-row");
+    if (ledger && typeof ledger === "object") {
+      const inspected = Array.isArray(ledger.files_inspected) ? ledger.files_inspected.length : 0;
+      const listed = Array.isArray(ledger.files_listed) ? ledger.files_listed.length : 0;
+      const ratio = typeof ledger.coverage_ratio === "number" ? ledger.coverage_ratio : 0;
+      const pct = Math.round(ratio * 100);
+      chips.appendChild(
+        buildChip(
+          "",
+          t("coverage_ledger_ratio", { inspected: inspected, listed: listed, pct: pct }),
+          pct >= 80 ? "good" : pct >= 40 ? "warn" : "danger",
+        ),
+      );
+      const blindCount = Array.isArray(ledger.blind_spots) ? ledger.blind_spots.length : 0;
+      chips.appendChild(
+        buildChip("", t("coverage_ledger_blind_spots", { count: blindCount }), blindCount === 0 ? "good" : "warn"),
+      );
+      const symCount = Array.isArray(ledger.symbols_queried) ? ledger.symbols_queried.length : 0;
+      if (symCount > 0) {
+        chips.appendChild(buildChip("", t("coverage_ledger_symbols", { count: symCount }), "neutral"));
+      }
+    }
+    if (chips.childNodes.length) card.appendChild(chips);
+
+    if (disproval && disproval.summary) {
+      card.appendChild(el("p", "pv-summary", String(disproval.summary)));
+    }
+
+    const notes = [];
+    if (disproval && Array.isArray(disproval.contradictions)) {
+      disproval.contradictions.slice(0, 3).forEach(function (item) {
+        if (item) notes.push(String(item));
+      });
+    }
+    if (disproval && Array.isArray(disproval.unresolved_facts)) {
+      disproval.unresolved_facts.slice(0, 3).forEach(function (item) {
+        if (item) notes.push(String(item));
+      });
+    }
+    if (notes.length) {
+      const list = el("ul", "patch-audit-warnings");
+      notes.forEach(function (note) {
+        list.appendChild(el("li", "patch-audit-warning-item", note));
+      });
+      card.appendChild(list);
+    }
+
+    return card;
+  }
+
   /* ── Injection & Reconciliation ─────────────────────────── */
 
   function computeKey(report) {
@@ -411,6 +495,8 @@
         a: report.patch_audit || null,
         v: report.patch_validation || null,
         c: report.source_coverage || null,
+        d: report.disproval || null,
+        l: report.coverage_ledger || null,
       });
     } catch (error) {
       payload = String(Date.now());
@@ -422,7 +508,7 @@
     const root = reportRoot();
     if (!root || !reportReady(root)) {
       lastRenderKey = "";
-      state = { hasScorecard: false, hasValidation: false, hasCoveragePill: false };
+      state = { hasScorecard: false, hasValidation: false, hasCoveragePill: false, hasVerificationCard: false };
       return;
     }
 
@@ -430,7 +516,7 @@
     if (!report) {
       clearWidgets(root);
       lastRenderKey = "";
-      state = { hasScorecard: false, hasValidation: false, hasCoveragePill: false };
+      state = { hasScorecard: false, hasValidation: false, hasCoveragePill: false, hasVerificationCard: false };
       return;
     }
 
@@ -442,10 +528,15 @@
     const hasScorecard = Boolean(report.patch_audit && typeof report.patch_audit === "object");
     const hasValidation = Boolean(report.patch_validation && typeof report.patch_validation === "object");
     const hasCoverage = truncated.length > 0;
+    const hasVerification = Boolean(
+      (report.disproval && typeof report.disproval === "object") ||
+        (report.coverage_ledger && typeof report.coverage_ledger === "object"),
+    );
 
     const key = computeKey(report);
     const existingWidgets = root.querySelectorAll("[" + WIDGET_ATTR + "]").length;
-    const expectedWidgets = (hasScorecard ? 1 : 0) + (hasValidation ? 1 : 0) + (hasCoverage ? 1 : 0);
+    const expectedWidgets =
+      (hasScorecard ? 1 : 0) + (hasValidation ? 1 : 0) + (hasCoverage ? 1 : 0) + (hasVerification ? 1 : 0);
 
     if (key === lastRenderKey && existingWidgets === expectedWidgets) {
       return;
@@ -458,6 +549,17 @@
 
       const patchNode = root.querySelector("#" + PATCH_ID);
       const evidenceNode = root.querySelector("#" + EVIDENCE_ID);
+
+      if (hasVerification) {
+        const verCard = buildVerificationCard(report.disproval || null, report.coverage_ledger || null);
+        if (evidenceNode && evidenceNode.parentNode) {
+          evidenceNode.parentNode.insertBefore(verCard, evidenceNode);
+        } else if (patchNode && patchNode.parentNode) {
+          patchNode.parentNode.insertBefore(verCard, patchNode);
+        } else {
+          root.appendChild(verCard);
+        }
+      }
 
       if (hasScorecard) {
         const scorecard = buildScorecard(report.patch_audit);
@@ -503,6 +605,7 @@
         hasScorecard: hasScorecard,
         hasValidation: hasValidation,
         hasCoveragePill: hasCoverage,
+        hasVerificationCard: hasVerification,
       };
     } finally {
       if (observedReport) observer.observe(observedReport, { childList: true });

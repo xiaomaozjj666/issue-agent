@@ -426,6 +426,17 @@
       box.appendChild(listWrap);
     }
 
+    if (proposal && typeof proposal.verification_proof === "string" && proposal.verification_proof.trim()) {
+      const proofDetails = document.createElement("details");
+      proofDetails.className = "pv-exec-output pr-proof-preview";
+      proofDetails.appendChild(captureElement("summary", "pv-exec-output-toggle", t("pr_proof_title")));
+      const pre = document.createElement("pre");
+      pre.className = "pr-change-preview";
+      pre.textContent = String(proposal.verification_proof);
+      proofDetails.appendChild(pre);
+      box.appendChild(proofDetails);
+    }
+
     const actions = document.createElement("div");
     actions.className = "pr-confirm-actions";
 

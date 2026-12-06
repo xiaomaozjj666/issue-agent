@@ -583,8 +583,10 @@ async def test_get_file_outline_does_not_consume_read_quota_and_is_parallel_safe
     defs = get_tool_definitions(_SETTINGS)
     names = [d["function"]["name"] for d in defs]
     assert "get_file_outline" in names
-    assert len(names) == 9
+    assert "query_symbol_graph" in names
+    assert len(names) == 10
     assert "get_file_outline" in _PARALLEL_SAFE_TOOLS
+    assert "query_symbol_graph" in _PARALLEL_SAFE_TOOLS
 
     source = "class Auth:\n    def check(self, tok: str) -> bool:\n        return bool(tok)\n"
     github = _make_github({"src/auth.py": source, "src/other.py": "def run():\n    return 1\n"})

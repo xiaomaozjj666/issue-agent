@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from app.circuit_breaker import CircuitBreaker
 from app.config import Settings
+from app.disproval import apply_disproval, evaluate_disproval, format_disproval_summary
 from app.errors import ReviewResponseError
 from app.evidence import EvidenceValidator
 from app.i18n import (
@@ -53,8 +54,9 @@ class ReviewerAgent:
         source_coverage: list[dict] | None = None,
     ) -> ReviewOutcome:
         original_payload = report.model_dump(
-            exclude={"review_audit", "files_examined", "evidence_audit", "patch_audit"}
+            exclude={"review_audit", "files_examined", "evidence_audit", "patch_audit", "coverage_ledger", "disproval"}
         )
+        prior_coverage_ledger = report.coverage_ledger
         context = _build_review_context(
             issue,
             report,
@@ -166,8 +168,18 @@ class ReviewerAgent:
             file_cache=file_cache,
             source_coverage=source_coverage,
         )
+        if outcome.report.coverage_ledger is None and prior_coverage_ledger is not None:
+            outcome.report.coverage_ledger = prior_coverage_ledger
+        disproval_audit = evaluate_disproval(
+            outcome.report,
+            files_read=files_read,
+            file_cache=file_cache,
+            line_counts=line_counts,
+            reviewer_findings=outcome.findings,
+        )
+        outcome.report = apply_disproval(outcome.report, disproval_audit)
         reviewed_payload = outcome.report.model_dump(
-            exclude={"review_audit", "files_examined", "evidence_audit", "patch_audit"}
+            exclude={"review_audit", "files_examined", "evidence_audit", "patch_audit", "coverage_ledger", "disproval"}
         )
         if outcome.verdict == "approved" and reviewed_payload != original_payload:
             outcome.verdict = "revised"
@@ -214,12 +226,15 @@ def _build_review_context(
         )
     patch_feedback = format_patch_audit_feedback(report.patch_audit, include_warnings=True)
     patch_audit_context = f"\n\nPATCH AUDIT REMEDIATION DIRECTIVES\n{patch_feedback}" if patch_feedback else ""
+    disproval_brief = format_disproval_summary(report.disproval)
+    disproval_context = f"\n\nDISPROVAL PRE-CHECK\n{disproval_brief}" if disproval_brief else ""
     prefix = (
         "ISSUE\n"
         + json.dumps(issue_data, ensure_ascii=False, indent=2)
         + "\n\nINVESTIGATOR REPORT\n"
         + json.dumps(report_data, ensure_ascii=False, indent=2)
         + patch_audit_context
+        + disproval_context
         + coverage_context
         + "\n\nSOURCE EXCERPTS\n"
     )

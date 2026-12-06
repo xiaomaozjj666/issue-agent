@@ -21,6 +21,7 @@ from app.models import (
     SessionSummary,
     SessionUpdateRequest,
 )
+from app.report_generator import build_verification_proof
 from app.services import apply_fix, session_summary, validate_session_patch
 
 logger = logging.getLogger(__name__)
@@ -152,10 +153,14 @@ async def get_pr_proposal(session_id: str, manager: SessionMgr) -> dict:
     proposal = await manager.get_pr_proposal(session_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="No pending PR proposal for this session")
+    verification_proof = (
+        build_verification_proof(session.report, issue=session.issue) if session.report is not None else ""
+    )
     return {
         "branch": proposal["branch"],
         "title": proposal["title"],
         "body": proposal["body"],
+        "verification_proof": verification_proof,
         # 前端据此把「创建 PR」置灰并给出可行动原因（而不是等到点下去才 403）
         "write_mode": get_settings().write_mode,
         "changes": [

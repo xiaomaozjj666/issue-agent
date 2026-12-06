@@ -20,7 +20,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-from app.models import IssueData, SourceFile
+from app.models import AnalysisReport, IssueData, SourceFile
 
 logger = logging.getLogger(__name__)
 
@@ -791,13 +791,20 @@ class GitHubClient:
         base: str,
         title: str,
         body: str,
+        *,
+        verification_proof: str | None = None,
     ) -> dict:
         self._check_write_mode()
         repo_segment = self._repo_segment(owner, repo)
+        final_body = body
+        if verification_proof and verification_proof.strip():
+            proof = verification_proof.strip()
+            if proof not in final_body:
+                final_body = f"{final_body.rstrip()}\n\n---\n\n{proof}" if final_body.strip() else proof
         response = await self._request(
             "POST",
             f"/repos/{repo_segment}/pulls",
-            json={"title": title, "body": body, "head": head, "base": base},
+            json={"title": title, "body": final_body, "head": head, "base": base},
         )
         if response.status_code >= 400:
             raise GitHubError(f"Failed to create PR: {response.text}")
@@ -859,3 +866,16 @@ def extract_referenced_paths(text: str, tree: list[str]) -> list[str]:
             seen.add(candidate)
             result.append(candidate)
     return result
+
+
+def build_proof_carrying_pr_body(
+    base_body: str,
+    report: AnalysisReport | None,
+    *,
+    issue: IssueData | None = None,
+    max_test_excerpt_chars: int = 600,
+) -> str:
+    """Attach a compact Verification Proof block to a PR body (re-exported for GitHub PR callers)."""
+    from app.report_generator import build_proof_carrying_pr_body as _build
+
+    return _build(base_body, report, issue=issue, max_test_excerpt_chars=max_test_excerpt_chars)

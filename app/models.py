@@ -175,6 +175,43 @@ class SourceCoverage(BaseModel):
 
 PatchAuditSeverity = Literal["error", "warning"]
 PatchAuditRuleGroup = Literal["applicability", "safety", "coverage"]
+DisprovalVerdict = Literal["confirmed", "needs_validation", "rejected"]
+
+
+class CoverageLedgerSummary(BaseModel):
+    """Structured investigation coverage & blind-spot accounting."""
+
+    files_listed: list[str] = Field(default_factory=list)
+    files_inspected: list[str] = Field(default_factory=list)
+    symbols_queried: list[str] = Field(default_factory=list)
+    hypotheses_tested: list[str] = Field(default_factory=list)
+    blind_spots: list[str] = Field(default_factory=list)
+    coverage_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    reused_files: list[str] = Field(default_factory=list)
+    file_hashes: dict[str, str] = Field(default_factory=dict)
+
+
+class DisprovalCheck(BaseModel):
+    """One deterministic or reviewer-augmented adversarial disproval check."""
+
+    claim: str
+    status: DisprovalVerdict
+    trace: str | None = None
+    reason: str = ""
+    unresolved_fact: str | None = None
+
+
+class DisprovalAudit(BaseModel):
+    """Strict 3-state adversarial disproval verdict for an AnalysisReport."""
+
+    verdict: DisprovalVerdict = "needs_validation"
+    verified_traces: list[str] = Field(default_factory=list)
+    unresolved_facts: list[str] = Field(default_factory=list)
+    contradictions: list[str] = Field(default_factory=list)
+    checks: list[DisprovalCheck] = Field(default_factory=list)
+    capped_confidence: ConfidenceLevel | None = None
+    capped_severity: Literal["low", "medium", "high", "critical"] | None = None
+    summary: str = ""
 
 
 class PatchAuditFinding(BaseModel):
@@ -235,6 +272,14 @@ class AnalysisReport(BaseModel):
     patch_validation: PatchValidationEvidence | None = Field(
         default=None,
         description="Locally executed red-green and regression evidence; absent means not executed",
+    )
+    coverage_ledger: CoverageLedgerSummary | None = Field(
+        default=None,
+        description="Investigation coverage ledger tracking inspected files, queried symbols, and blind spots",
+    )
+    disproval: DisprovalAudit | None = Field(
+        default=None,
+        description="Strict 3-state adversarial disproval audit (confirmed / needs_validation / rejected)",
     )
 
 

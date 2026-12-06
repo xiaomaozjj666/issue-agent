@@ -385,6 +385,15 @@
     "source_cov_pill": "{count} source file(s) truncated (omitted lines)",
     "source_cov_captured": "{captured}/{total} chars captured ({lines} lines)",
     "source_cov_omitted": "Omitted",
+    "tool_query_symbol_graph": "Symbol graph",
+    "verification_proof_title": "Disproval & coverage ledger",
+    "disproval_verdict_confirmed": "Confirmed",
+    "disproval_verdict_needs_validation": "Needs validation",
+    "disproval_verdict_rejected": "Rejected",
+    "coverage_ledger_ratio": "Coverage {inspected}/{listed} ({pct}%)",
+    "coverage_ledger_blind_spots": "{count} blind spot(s)",
+    "coverage_ledger_symbols": "{count} symbol query(s)",
+    "pr_proof_title": "Attached verification proof",
   };
 
   function loadI18n() {

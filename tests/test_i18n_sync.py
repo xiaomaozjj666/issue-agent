@@ -142,6 +142,7 @@ _ENUM_DOMAINS: dict[str, set[str]] = {
     "patch_val_status": {"passed", "failed", "not_reproduced", "timeout", "error"},
     "patch_val_phase": {"before_patch", "after_patch", "regression"},
     "patch_val_cmd": {"passed", "failed", "timeout", "not_run"},
+    "disproval_verdict": {"confirmed", "needs_validation", "rejected"},
 }
 
 

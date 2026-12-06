@@ -16,7 +16,12 @@ from __future__ import annotations
 import ast
 import posixpath
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.symbol_graph import SymbolGraph
 
 _MAX_SIGNATURE_CHARS = 120
 
@@ -477,3 +482,14 @@ def format_omitted_outline(
         used += 1 + len(rendered)
         remaining -= 1
     return "\n".join(lines)[:max_chars]
+
+
+def build_symbol_graph(
+    files: Mapping[str, str],
+    *,
+    known_paths: Iterable[str] | None = None,
+) -> SymbolGraph:
+    """Build a cross-file call/import symbol graph extending the repository outline extractor."""
+    from app.symbol_graph import SymbolGraph
+
+    return SymbolGraph.from_files(files, known_paths=known_paths)

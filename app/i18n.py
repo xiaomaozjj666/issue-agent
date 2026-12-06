@@ -25,7 +25,7 @@ STRINGS = {
     "zh": {
         "system_prompt_investigate": (
             "你是一位资深软件工程师，正在调查一个 GitHub issue。\n"
-            "你可以使用以下工具探索代码库：read_file, get_file_outline, list_directory, search_files, search_code,\n"
+            "你可以使用以下工具探索代码库：read_file, get_file_outline, query_symbol_graph, list_directory, search_files, search_code,\n"
             "grep_content, get_file_history, list_branches, get_file_at_commit。\n\n"
             "工具调用策略（按优先级）：\n"
             "1. search_code 定位符号/错误消息所在文件\n"
@@ -143,7 +143,7 @@ STRINGS = {
     "en": {
         "system_prompt_investigate": (
             "You are a senior software engineer investigating a GitHub issue.\n"
-            "You have tools: read_file, get_file_outline, list_directory, search_files, search_code,\n"
+            "You have tools: read_file, get_file_outline, query_symbol_graph, list_directory, search_files, search_code,\n"
             "grep_content, get_file_history, list_branches, get_file_at_commit.\n\n"
             "Tool-calling strategy (by priority):\n"
             "1. search_code to locate symbols/error messages across the repository\n"
@@ -866,6 +866,7 @@ _FRONTEND_STRINGS = {
         "report_ready_hint": "报告已生成，点「查看报告」查看。",
         "tool_read_file": "读取文件",
         "tool_get_file_outline": "查看文件结构",
+        "tool_query_symbol_graph": "符号依赖图",
         "tool_search_code": "搜索代码",
         "tool_grep_content": "内容检索",
         "tool_list_directory": "浏览目录",
@@ -956,6 +957,14 @@ _FRONTEND_STRINGS = {
         "source_cov_pill": "{count} 个源码文件存在截断（含未检视行区间）",
         "source_cov_captured": "已捕获 {captured}/{total} 字符（共 {lines} 行）",
         "source_cov_omitted": "未检视区间",
+        "verification_proof_title": "反证核验与覆盖账本",
+        "disproval_verdict_confirmed": "已证实",
+        "disproval_verdict_needs_validation": "待进一步核验",
+        "disproval_verdict_rejected": "已证伪",
+        "coverage_ledger_ratio": "覆盖 {inspected}/{listed} ({pct}%)",
+        "coverage_ledger_blind_spots": "盲区 {count}",
+        "coverage_ledger_symbols": "符号查询 {count}",
+        "pr_proof_title": "附带验证证明",
     },
     "en": {
         "doc_title": "GitHub Issue Agent",
@@ -1407,6 +1416,7 @@ _FRONTEND_STRINGS = {
         "report_ready_hint": 'Report ready — tap "View report".',
         "tool_read_file": "Read file",
         "tool_get_file_outline": "File outline",
+        "tool_query_symbol_graph": "Symbol graph",
         "tool_search_code": "Search code",
         "tool_grep_content": "Content search",
         "tool_list_directory": "List directory",
@@ -1497,6 +1507,14 @@ _FRONTEND_STRINGS = {
         "source_cov_pill": "{count} source file(s) truncated (omitted lines)",
         "source_cov_captured": "{captured}/{total} chars captured ({lines} lines)",
         "source_cov_omitted": "Omitted",
+        "verification_proof_title": "Disproval & coverage ledger",
+        "disproval_verdict_confirmed": "Confirmed",
+        "disproval_verdict_needs_validation": "Needs validation",
+        "disproval_verdict_rejected": "Rejected",
+        "coverage_ledger_ratio": "Coverage {inspected}/{listed} ({pct}%)",
+        "coverage_ledger_blind_spots": "{count} blind spot(s)",
+        "coverage_ledger_symbols": "{count} symbol query(s)",
+        "pr_proof_title": "Attached verification proof",
     },
 }
 

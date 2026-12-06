@@ -22,7 +22,7 @@ from fastapi import HTTPException
 
 from app.config import Settings
 from app.events import AgentEvent
-from app.github import GitHubClient, GitHubError, GitHubPRCreatedError
+from app.github import GitHubClient, GitHubError, GitHubPRCreatedError, build_proof_carrying_pr_body
 from app.models import (
     AnalysisReport,
     ApplyFixRequest,
@@ -441,13 +441,14 @@ async def apply_fix(
                     change.get("message", "fix: apply patch"),
                 )
 
+            pr_body = build_proof_carrying_pr_body(proposal["body"], session.report, issue=session.issue)
             pr = await github.create_pull_request(
                 session.issue.owner,
                 session.issue.repo,
                 branch,
                 base,
                 proposal["title"],
-                proposal["body"],
+                pr_body,
             )
             await session_mgr.delete_pr_proposal(session_id)
             return CreatePRResponse(pr_url=pr["pr_url"], branch=branch)

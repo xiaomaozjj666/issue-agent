@@ -19,10 +19,13 @@ from collections.abc import Callable, Coroutine
 from typing import Any
 
 from app.config import Settings
+from app.coverage_ledger import CoverageLedger
 from app.github import GitHubClient, GitHubFileSkipped
 from app.models import IssueData
 from app.repo_map import extract_file_outline, format_omitted_outline, format_outline
 from app.source_context import SourceSample, iter_source_lines, render_numbered_source, sample_source
+from app.symbol_graph import RelationKind, SymbolGraph, SymbolQueryResult
+from app.tool_compress import OutputKind, compress_tool_output
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +41,7 @@ _DUPLICATE_TOOL_RESULT = "Duplicate tool call skipped; the unchanged result is a
 _PARALLEL_SAFE_TOOLS = {
     "read_file",
     "get_file_outline",
+    "query_symbol_graph",
     "list_directory",
     "search_files",
     "search_code",
@@ -103,6 +107,36 @@ _READ_ONLY_TOOLS = [
                     "path": {"type": "string", "description": "File path in the repository"},
                 },
                 "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "query_symbol_graph",
+            "description": (
+                "Query the lightweight cross-file AST/regex symbol graph for 1-hop definitions, imports, "
+                "callers, and callees across inspected files. Optionally specify path to index an additional "
+                "file without consuming full-file read quota."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbol": {
+                        "type": "string",
+                        "description": "Symbol name (e.g. verify_token, AuthService.login) or repository file path",
+                    },
+                    "relation": {
+                        "type": "string",
+                        "enum": ["all", "definitions", "imports", "callers", "callees"],
+                        "description": "Which 1-hop graph relation to query (default: all)",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Optional repository file path to index before querying or scope results to",
+                    },
+                },
+                "required": ["symbol"],
             },
         },
     },
@@ -362,6 +396,7 @@ class ToolExecutor:
         *,
         file_cache: dict[str, str] | None = None,
         files_read: list[str] | None = None,
+        coverage_ledger: CoverageLedger | None = None,
         max_files: int = 12,
         max_file_chars: int = 16_000,
         max_total_context_chars: int = 80_000,
@@ -377,6 +412,8 @@ class ToolExecutor:
         self._tool_context_chars = 0
         self._ledger_chars = 0
         self._investigation_ledger: list[str] = []
+        self._coverage_ledger = coverage_ledger if coverage_ledger is not None else CoverageLedger()
+        self._symbol_graph = SymbolGraph(known_paths=tree)
         self._file_cache: dict[str, str] = {}
         self._source_documents: dict[str, str] = {}
         self._source_samples: dict[str, SourceSample] = {}
@@ -396,6 +433,8 @@ class ToolExecutor:
                 break
             self._file_cache[path] = content[:max_file_chars][:remaining]
             self.files_read.append(path)
+            self._coverage_ledger.record_inspected(path, content=self._file_cache[path])
+            self._symbol_graph.add_file(path, self._file_cache[path])
             cached_chars += len(self._file_cache[path])
         self._cached_chars = cached_chars
         self._line_counts = {path: content.count("\n") + 1 for path, content in self._file_cache.items()}
@@ -406,6 +445,14 @@ class ToolExecutor:
     @property
     def file_cache(self) -> dict[str, str]:
         return self._file_cache
+
+    @property
+    def coverage_ledger(self) -> CoverageLedger:
+        return self._coverage_ledger
+
+    @property
+    def symbol_graph(self) -> SymbolGraph:
+        return self._symbol_graph
 
     @property
     def source_coverage(self) -> list[dict]:
@@ -437,6 +484,8 @@ class ToolExecutor:
             logger.warning("Tool %s failed: %s", name, error)
             result = f"Error: {error}"
         self._record_observation(name, arguments, result)
+        sources = {**self._file_cache, **self._source_documents} if name == "read_file" else None
+        self._coverage_ledger.record_tool_call(name, arguments, result, file_cache=sources)
         return result
 
     async def execute_many(self, calls: list[tuple[str, dict]], *, timeout: float) -> tuple[list[str], int]:
@@ -505,11 +554,20 @@ class ToolExecutor:
                 ],
             }
         rendered_arguments = json.dumps(safe_arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        limit = min(remaining, 2_500)
         if name == "read_file" and not result.startswith(("Error:", "File skipped:")):
             observation = f"{name}({rendered_arguments}) -> source captured ({len(result)} characters returned)"
         else:
-            observation = f"{name}({rendered_arguments}) -> {result}"
-        limited = observation[: min(remaining, 2_500)]
+            prefix = f"{name}({rendered_arguments}) -> "
+            body_budget = max(limit - len(prefix), 0)
+            is_structured_verbose = result.count("\n") >= 4 or result.lstrip().startswith(("{", "["))
+            body = (
+                compress_tool_output(result, max_chars=body_budget).text
+                if is_structured_verbose and len(result) > body_budget and body_budget > 0
+                else result
+            )
+            observation = f"{prefix}{body}"
+        limited = observation[:limit]
         self._investigation_ledger.append(limited)
         self._ledger_chars += len(limited)
 
@@ -548,6 +606,7 @@ class ToolExecutor:
                 self.files_read.append(path)
                 self._cached_chars += len(sample.text)
                 self._line_counts[path] = full_content.count("\n") + 1
+                self._symbol_graph.add_file(path, full_content)
 
         if start_line is not None:
             start_line = max(1, start_line)
@@ -608,8 +667,56 @@ class ToolExecutor:
             source = await self._github.get_file(self._issue, path)
             content = source.content
             self._source_documents[path] = content
+        self._symbol_graph.add_file(path, content)
         symbols = extract_file_outline(path, content)
         return format_outline(path, symbols, total_lines=content.count("\n") + 1)
+
+    def _sync_symbol_graph(self) -> None:
+        """Ensure all cached/loaded source documents are indexed in the symbol graph."""
+        indexed = set(self._symbol_graph.indexed_files)
+        for file_path, content in self._source_documents.items():
+            if file_path not in indexed and content:
+                self._symbol_graph.add_file(file_path, content)
+                indexed.add(file_path)
+        for file_path, content in self._file_cache.items():
+            if file_path not in indexed and content:
+                self._symbol_graph.add_file(file_path, content)
+                indexed.add(file_path)
+
+    def query_symbol_graph(
+        self,
+        symbol: str,
+        *,
+        relation: RelationKind = "all",
+        path: str | None = None,
+    ) -> SymbolQueryResult:
+        """Run a read-only 1-hop symbol graph lookup over currently indexed files."""
+        self._sync_symbol_graph()
+        return self._symbol_graph.query(symbol, relation=relation, path=path)
+
+    async def _tool_query_symbol_graph(
+        self,
+        symbol: str,
+        relation: str = "all",
+        path: str | None = None,
+    ) -> str:
+        """Query 1-hop definitions, imports, callers, and callees across indexed files."""
+        normalized_path: str | None = None
+        if path is not None and str(path).strip():
+            normalized_path = self._normalize_file_path(path)
+            content = self._source_documents.get(normalized_path) or self._file_cache.get(normalized_path)
+            if content is None:
+                source = await self._github.get_file(self._issue, normalized_path)
+                content = source.content
+                self._source_documents[normalized_path] = content
+            self._symbol_graph.add_file(normalized_path, content)
+        rel: RelationKind = (
+            relation  # type: ignore[assignment]
+            if relation in {"all", "definitions", "imports", "callers", "callees"}
+            else "all"
+        )
+        result = self.query_symbol_graph(symbol, relation=rel, path=normalized_path)
+        return result.format(max_chars=3_000)
 
     def _issue_focus_ranges(self, content: str) -> list[tuple[int, int]]:
         """Promote source lines related to issue identifiers, with local context."""
@@ -664,11 +771,15 @@ class ToolExecutor:
             return f"[Budget: {pct}% context left; summarize soon]"
         return ""
 
-    def _limit_tool_context(self, result: str) -> str:
+    def _limit_tool_context(self, result: str, *, kind: OutputKind | None = None) -> str:
         remaining = self._max_total_context_chars - self._tool_context_chars
         if remaining <= 0:
             return "Source context limit reached; use files already read."
-        limited = result[:remaining]
+        if len(result) > remaining:
+            compressed = compress_tool_output(result, max_chars=remaining, kind=kind).text
+            limited = compressed[:remaining]
+        else:
+            limited = result
         self._tool_context_chars += len(limited)
         hint = self._budget_hint()
         if hint:
@@ -711,7 +822,7 @@ class ToolExecutor:
             fragments = match.get("fragments", [])
             lines.append(path)
             lines.extend(f"  {fragment}" for fragment in fragments)
-        return self._limit_tool_context("\n".join(lines))
+        return self._limit_tool_context("\n".join(lines), kind="grep")
 
     def _grep_lines(self, regex: re.Pattern[str], cache: dict[str, str]) -> tuple[list[str], dict[str, list[int]]]:
         """Synchronous scan executed in a worker thread with original line numbers."""
@@ -768,7 +879,10 @@ class ToolExecutor:
         if not results:
             scope = f"'{path}'" if path else "files read so far"
             return f"No matches for '{pattern}' in {scope}."
-        return "\n".join(results)
+        joined = "\n".join(results)
+        if len(joined) > 4_000:
+            return compress_tool_output(joined, max_chars=4_000, kind="grep").text
+        return joined
 
     # ── extended tools ──────────────────────────────────────────────
 

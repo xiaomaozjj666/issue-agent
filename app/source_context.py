@@ -209,3 +209,15 @@ def bound_text_head_tail(text: str, max_chars: int) -> str:
     head = remaining // 2
     tail = remaining - head
     return text[:head] + marker + text[-tail:]
+
+
+def bound_tool_output(text: str, max_chars: int, *, kind: str | None = None) -> str:
+    """Bound verbose tool output via structure-aware compression before head/tail fallback."""
+    if len(text) <= max_chars:
+        return text
+    from app.tool_compress import compress_tool_output
+
+    compressed = compress_tool_output(text, max_chars=max_chars, kind=kind)  # type: ignore[arg-type]
+    if len(compressed.text) <= max_chars:
+        return compressed.text
+    return bound_text_head_tail(compressed.text, max_chars)

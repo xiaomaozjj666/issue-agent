@@ -25,25 +25,36 @@ from pydantic import ValidationError
 
 from app.circuit_breaker import CircuitBreaker
 from app.config import Settings
+from app.coverage_ledger import CoverageLedger
+from app.disproval import apply_disproval, evaluate_disproval
 from app.errors import ModelResponseError
 from app.events import AgentEvent, reasoning_event
 from app.evidence import EvidenceValidator
 from app.i18n import get_final_output_prompt, get_report_phase_instruction, get_report_retry_prompt
 from app.json_utils import extract_json
-from app.models import AnalysisReport
+from app.models import AnalysisReport, IssueData
 from app.patch_audit import format_patch_audit_feedback, should_block_patch
 from app.provider import iter_deltas, iter_stream_with_breaker, record_model_request, record_model_usage
 from app.retry import build_attempt_plan
 from app.source_context import bound_text_head_tail, render_numbered_source
+from app.tool_compress import compress_tool_output
 from app.tools import ToolExecutor
 
 logger = logging.getLogger(__name__)
+
+VERIFICATION_PROOF_MARKER = "<!-- issue-agent:verification-proof -->"
 
 
 def _source_coverage(executor: ToolExecutor) -> list[dict]:
     """Read deterministic metadata while tolerating legacy executor test doubles."""
     coverage = getattr(executor, "source_coverage", [])
     return coverage if isinstance(coverage, list) else []
+
+
+def _coverage_ledger(executor: ToolExecutor) -> CoverageLedger | None:
+    """Read optional CoverageLedger while tolerating legacy executor test doubles."""
+    ledger = getattr(executor, "coverage_ledger", None)
+    return ledger if isinstance(ledger, CoverageLedger) else None
 
 
 class ReportGenerator:
@@ -177,6 +188,18 @@ class ReportGenerator:
                 file_cache=executor.file_cache,
                 source_coverage=_source_coverage(executor),
             )
+            ledger = _coverage_ledger(executor)
+            if ledger is not None:
+                ledger.sync_from_report(report)
+                report.coverage_ledger = ledger.to_summary()
+            disproval_audit = evaluate_disproval(
+                report,
+                files_read=executor.files_read,
+                file_cache=executor.file_cache,
+                line_counts=executor.line_counts,
+                referenced_blind_spots=ledger.referenced_blind_spots if ledger is not None else None,
+            )
+            report = apply_disproval(report, disproval_audit)
             if should_block_patch(report.patch_audit) and not plan.is_last:
                 last_raw_content = content
                 last_failure_reason = format_patch_audit_feedback(report.patch_audit)
@@ -258,6 +281,14 @@ class ReportGenerator:
             user_parts.append(limited_metadata)
             budget -= len(limited_metadata)
 
+        ledger_obj = _coverage_ledger(executor)
+        if ledger_obj is not None and budget > 0:
+            cov_text = ledger_obj.format_prompt_summary(max_chars=min(1_200, budget))
+            if cov_text:
+                user_parts.append("")
+                user_parts.append(cov_text)
+                budget -= len(cov_text)
+
         ledger_text = "\n".join(executor.investigation_ledger)
         if ledger_text and budget > 0:
             ledger_budget = min(self._settings.max_investigation_ledger_chars, budget // 3)
@@ -305,3 +336,128 @@ def _build_retry_feedback(last_raw_content: str, last_failure_reason: str) -> st
         previous_output=last_raw_content[:1500],
         validation_error=last_failure_reason[:1600],
     )
+
+
+def build_verification_proof(
+    report: AnalysisReport,
+    *,
+    issue: IssueData | None = None,
+    max_test_excerpt_chars: int = 600,
+) -> str:
+    """Build a compact GitHub-flavored Markdown Verification Proof block for PR bodies.
+
+    Includes:
+    - PatchAudit score (applicability, blast radius, review effort 1-5) & blocking status
+    - 3-state adversarial Disproval verdict & verified traces / unresolved facts
+    - Coverage Ledger summary (inspected vs listed, coverage %, blind spots)
+    - Bounded test excerpt (executed red-green output if available, else regression test plan)
+    """
+    lines: list[str] = [VERIFICATION_PROOF_MARKER, "### Verification Proof"]
+    if issue is not None:
+        lines.append(f"- **Issue**: `{issue.owner}/{issue.repo}#{issue.number}` — {issue.title[:120]}")
+
+    # 1. PatchAudit score & blocking status
+    if report.patch_audit is not None:
+        pa = report.patch_audit
+        blocked = should_block_patch(pa)
+        blocking_label = "BLOCKED" if blocked else "PASS"
+        error_rules = [f.rule_id for f in pa.findings if f.severity == "error"]
+        rule_note = f" (blocking rules: {', '.join(error_rules)})" if error_rules else ""
+        lines.append(
+            f"- **PatchAudit**: `{blocking_label}` · applicability=`{pa.applicability}` · "
+            f"effort=`{pa.review_effort}/5` · blast_radius=`{pa.blast_radius_tier}` · "
+            f"{len(pa.files_touched)} file(s) (+{pa.added_lines}/-{pa.removed_lines}) · "
+            f"tests={'yes' if pa.has_test_changes else 'no'}{rule_note}"
+        )
+    else:
+        lines.append("- **PatchAudit**: `not_run` (no unified diff attached)")
+
+    # 2. 3-State Disproval Verdict
+    if report.disproval is not None:
+        disp = report.disproval
+        detail = ""
+        if disp.verdict == "confirmed" and disp.verified_traces:
+            traces = ", ".join(f"`{tr}`" for tr in disp.verified_traces[:4])
+            detail = f" · traces: {traces}"
+        elif disp.contradictions:
+            detail = f" · contradiction: {disp.contradictions[0][:160]}"
+        elif disp.unresolved_facts:
+            detail = f" · unresolved: {disp.unresolved_facts[0][:160]}"
+        lines.append(f"- **Disproval Verdict**: `{disp.verdict}` (confidence=`{report.confidence}`){detail}")
+    else:
+        lines.append(f"- **Disproval Verdict**: `not_run` (confidence=`{report.confidence}`)")
+
+    # 3. Coverage Ledger summary
+    if report.coverage_ledger is not None:
+        cov = report.coverage_ledger
+        pct = round(cov.coverage_ratio * 100)
+        reused_note = f" · reused={len(cov.reused_files)}" if cov.reused_files else ""
+        blind_note = (
+            f" · blind_spots={len(cov.blind_spots)} ({', '.join(cov.blind_spots[:3])})"
+            if cov.blind_spots
+            else " · blind_spots=0"
+        )
+        lines.append(
+            f"- **Coverage Ledger**: {len(cov.files_inspected)}/{len(cov.files_listed)} inspected ({pct}%) · "
+            f"symbols_queried={len(cov.symbols_queried)}{reused_note}{blind_note}"
+        )
+    else:
+        lines.append(
+            f"- **Coverage Ledger**: {len(report.files_examined)} file(s) examined · "
+            f"{report.evidence_audit.valid_references} verified reference(s)"
+        )
+
+    # 4. Compact test excerpt
+    if report.patch_validation is not None:
+        pv = report.patch_validation
+        before_code = "n/a" if pv.before_patch.exit_code is None else str(pv.before_patch.exit_code)
+        after_code = "n/a" if pv.after_patch.exit_code is None else str(pv.after_patch.exit_code)
+        lines.append(
+            f"- **Test Validation**: `{pv.status}` "
+            f"(before={pv.before_patch.status}[exit={before_code}], "
+            f"after={pv.after_patch.status}[exit={after_code}], "
+            f"regressions={len(pv.regressions)})"
+        )
+        raw_excerpt = "\n".join(
+            part
+            for part in (
+                pv.after_patch.stdout.strip(),
+                pv.after_patch.stderr.strip(),
+                pv.before_patch.stderr.strip(),
+            )
+            if part
+        )
+        if raw_excerpt and max_test_excerpt_chars > 0:
+            bounded_excerpt = compress_tool_output(raw_excerpt, max_chars=max_test_excerpt_chars).text
+            lines.append("")
+            lines.append("```text")
+            lines.append(bounded_excerpt)
+            lines.append("```")
+    elif report.tests:
+        planned = "; ".join(t_item.strip() for t_item in report.tests[:3] if t_item.strip())
+        if max_test_excerpt_chars > 0 and len(planned) > max_test_excerpt_chars:
+            planned = planned[: max_test_excerpt_chars - 1].rstrip() + "…"
+        lines.append(f"- **Test Plan** *(local execution not run)*: {planned}")
+    else:
+        lines.append("- **Test Plan**: none specified")
+
+    return "\n".join(lines)
+
+
+def build_proof_carrying_pr_body(
+    base_body: str,
+    report: AnalysisReport | None,
+    *,
+    issue: IssueData | None = None,
+    max_test_excerpt_chars: int = 600,
+) -> str:
+    """Idempotently attach a compact Verification Proof block to a PR description."""
+    cleaned_base = (base_body or "").rstrip()
+    if report is None:
+        return cleaned_base
+    if VERIFICATION_PROOF_MARKER in cleaned_base:
+        return cleaned_base
+    proof = build_verification_proof(report, issue=issue, max_test_excerpt_chars=max_test_excerpt_chars)
+    if not cleaned_base:
+        return proof
+    return f"{cleaned_base}\n\n---\n\n{proof}"

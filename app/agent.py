@@ -57,6 +57,7 @@ from app.report_generator import ReportGenerator
 from app.reviewer import ReviewerAgent
 from app.sessions import Session
 from app.stuck_detector import StuckDetector
+from app.symbol_graph import RelationKind, SymbolGraph, SymbolQueryResult
 from app.tools import ToolExecutor, get_tool_definitions, parse_tool_call
 
 logger = logging.getLogger(__name__)
@@ -188,6 +189,22 @@ class IssueAgent:
 
             executor = self._build_executor(github, issue, tree)
             referenced_paths = extract_referenced_paths(" ".join([issue.title, issue.body, *issue.comments]), tree)
+            candidate_paths = select_candidate_paths(tree, issue, self.settings.max_candidate_files)
+            executor.coverage_ledger.record_candidates(referenced_paths, referenced=True)
+            executor.coverage_ledger.record_candidates(candidate_paths)
+            if (
+                session is not None
+                and session.report is not None
+                and session.report.coverage_ledger is not None
+                and session.file_cache
+            ):
+                from app.coverage_ledger import content_hash
+
+                current_hashes = {p: content_hash(c) for p, c in session.file_cache.items()}
+                executor.coverage_ledger.merge_prior_ledger(
+                    session.report.coverage_ledger,
+                    current_file_hashes=current_hashes,
+                )
             messages = self._build_initial_messages(issue, tree, referenced_paths)
 
             # 预读 issue 文本中明确引用的文件路径，确保关键源码进入 file_cache。
@@ -370,6 +387,11 @@ class IssueAgent:
                 session.files_read = executor.files_read
                 session.report = report
                 session.metrics["files_read"] = len(executor.files_read)
+                if report.coverage_ledger is not None:
+                    session.metrics["coverage_ratio"] = report.coverage_ledger.coverage_ratio
+                    session.metrics["blind_spots"] = len(report.coverage_ledger.blind_spots)
+                if report.disproval is not None:
+                    session.metrics["disproval_verdict"] = report.disproval.verdict
                 session.metrics["github_cache_hits"] = int(getattr(github, "cache_hits", 0)) - github_hits_before
                 session.metrics["github_cache_misses"] = int(getattr(github, "cache_misses", 0)) - github_misses_before
                 apply_cost_estimate(session.metrics, self.settings)
@@ -864,6 +886,19 @@ class IssueAgent:
             max_total_context_chars=self.settings.max_total_context_chars,
             **kwargs,
         )
+
+    @staticmethod
+    def query_symbol_graph(
+        files: dict[str, str],
+        symbol: str,
+        *,
+        relation: RelationKind = "all",
+        known_paths: list[str] | None = None,
+        path: str | None = None,
+    ) -> SymbolQueryResult:
+        """Read-only helper querying 1-hop definitions/imports/callers/callees over source files."""
+        graph = SymbolGraph.from_files(files, known_paths=known_paths)
+        return graph.query(symbol, relation=relation, path=path)
 
 
 # ── module‑level helpers ────────────────────────────────────────────
