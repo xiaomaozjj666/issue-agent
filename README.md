@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/DeepSeek-LLM-4D6BFE" alt="DeepSeek" />
   <img src="https://img.shields.io/badge/Docker-ready-2496ED" alt="Docker" />
   <a href="https://github.com/xiaomaozjj666/issue-agent/actions/workflows/ci.yml"><img src="https://github.com/xiaomaozjj666/issue-agent/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <img src="https://img.shields.io/badge/tests-769%20passed-brightgreen" alt="769 项自动化测试通过" />
+  <img src="https://img.shields.io/badge/tests-800%20pytest%20%2B%2026%20E2E-brightgreen" alt="800 项 pytest + 26 项 E2E 自动化测试通过" />
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" />
 </p>
 
