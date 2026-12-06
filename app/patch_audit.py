@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import posixpath
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
-from app.models import PatchAudit
+from app.models import PatchAudit, PatchAuditFinding, PatchAuditRuleGroup
 from app.report_backfill import _SENSITIVE_MODULES, _SENSITIVE_PATCH_RE, _module_of, infer_kind
 from app.source_context import iter_source_lines
 from app.tools import _is_protected_write_path
@@ -21,6 +22,25 @@ from app.tools import _is_protected_write_path
 _HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _DIFF_GIT_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
 _PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+
+# Deterministic rule inventory (inspired by hyperframes/packages/lint):
+# every finding emitted by audit_patch MUST belong to one of these registered rules.
+PATCH_AUDIT_RULE_GROUPS: dict[PatchAuditRuleGroup, tuple[str, ...]] = {
+    "applicability": (
+        "patch-invalid-diff",
+        "patch-context-mismatch",
+        "patch-unverified-context",
+    ),
+    "safety": (
+        "patch-protected-path",
+        "patch-security-sensitive",
+    ),
+    "coverage": (
+        "patch-unread-file",
+        "patch-missing-tests",
+    ),
+}
+PATCH_AUDIT_RULE_COUNT: int = sum(len(rules) for rules in PATCH_AUDIT_RULE_GROUPS.values())
 
 
 @dataclass
@@ -250,14 +270,25 @@ def _check_hunk_applicability(
     return "mismatch"
 
 
-def _is_security_sensitive(files_touched: list[str], protected_paths: list[str], patch: str) -> bool:
-    if protected_paths:
-        return True
+def _security_sensitive_paths(
+    files_touched: list[str], protected_paths: list[str], patch: str
+) -> tuple[bool, list[str]]:
+    sensitive_paths: list[str] = list(protected_paths)
+    seen = set(sensitive_paths)
     for path in files_touched:
         tokens = {match.group(0).lower() for match in _PATH_TOKEN_RE.finditer(path)}
-        if tokens & _SENSITIVE_MODULES:
-            return True
-    return bool(_SENSITIVE_PATCH_RE.search(patch))
+        if tokens & _SENSITIVE_MODULES and path not in seen:
+            sensitive_paths.append(path)
+            seen.add(path)
+    if sensitive_paths:
+        return True, sensitive_paths
+    if _SENSITIVE_PATCH_RE.search(patch):
+        return True, list(files_touched)
+    return False, []
+
+
+def _format_paths(paths: Sequence[str], fallback: str) -> str:
+    return ", ".join(paths) if paths else fallback
 
 
 def audit_patch(
@@ -289,9 +320,11 @@ def audit_patch(
     )
     protected_paths = [path for path in files_touched if _is_protected_write_path(path)]
     has_test_changes = any(infer_kind(path) == "test" for path in files_touched)
-    security_sensitive = _is_security_sensitive(files_touched, protected_paths, patch)
+    security_sensitive, security_paths = _security_sensitive_paths(files_touched, protected_paths, patch)
 
     applicability: Literal["verified", "mismatch", "unverified", "invalid_diff"]
+    mismatch_paths: list[str] = []
+    unverified_paths: list[str] = []
     if not is_valid:
         applicability = "invalid_diff"
     else:
@@ -306,6 +339,8 @@ def audit_patch(
             cached_content = cache.get(file_diff.path)
             if cached_content is None:
                 has_unverified = True
+                if file_diff.path and file_diff.path not in unverified_paths:
+                    unverified_paths.append(file_diff.path)
                 continue
             line_map = _build_line_map(cached_content)
             runs = _contiguous_runs(line_map)
@@ -313,8 +348,12 @@ def audit_patch(
                 status = _check_hunk_applicability(hunk, line_map, runs)
                 if status == "mismatch":
                     has_mismatch = True
+                    if file_diff.path and file_diff.path not in mismatch_paths:
+                        mismatch_paths.append(file_diff.path)
                 elif status == "unverified":
                     has_unverified = True
+                    if file_diff.path and file_diff.path not in unverified_paths:
+                        unverified_paths.append(file_diff.path)
                 else:
                     verified_count += 1
         if has_mismatch:
@@ -341,7 +380,8 @@ def audit_patch(
         effort += 2
     if security_sensitive:
         effort += 1
-    touches_prod_code = any(infer_kind(path) == "code" for path in files_touched)
+    prod_paths = [path for path in files_touched if infer_kind(path) == "code"]
+    touches_prod_code = bool(prod_paths)
     if (
         not has_test_changes
         and touches_prod_code
@@ -353,18 +393,133 @@ def audit_patch(
     review_effort = max(1, min(5, effort))
 
     warnings: list[str] = []
+    findings: list[PatchAuditFinding] = []
+    unread_set = set(unread_files)
+
     if applicability == "invalid_diff":
-        warnings.append("Patch is not a valid unified diff and may not apply cleanly.")
+        msg = "Patch is not a valid unified diff and may not apply cleanly."
+        warnings.append(msg)
+        findings.append(
+            PatchAuditFinding(
+                rule_id="patch-invalid-diff",
+                group="applicability",
+                severity="error",
+                message=msg,
+                fix=(
+                    "Emit a valid unified diff with '--- a/<path>', '+++ b/<path>', and "
+                    "'@@ -old,count +new,count @@' hunk headers containing only ' ', '-', '+' lines "
+                    "(no prose outside hunks), or set 'patch' to null if a safe diff cannot be constructed."
+                ),
+                paths=list(files_touched),
+            )
+        )
     elif applicability == "mismatch":
-        warnings.append("One or more patch hunks do not match the inspected source context.")
+        msg = "One or more patch hunks do not match the inspected source context."
+        warnings.append(msg)
+        target_label = _format_paths(mismatch_paths, "the modified file(s)")
+        findings.append(
+            PatchAuditFinding(
+                rule_id="patch-context-mismatch",
+                group="applicability",
+                severity="error",
+                message=msg,
+                fix=(
+                    f"Re-copy exact unchanged context and '-' lines verbatim from the inspected source "
+                    f"excerpts for {target_label} and recalculate the '@@ -old,count +new,count @@' header."
+                ),
+                paths=list(mismatch_paths),
+            )
+        )
+    elif applicability == "unverified":
+        unverified_read = [path for path in unverified_paths if path not in unread_set]
+        if unverified_read or not unread_files:
+            target_paths = unverified_read or list(unverified_paths)
+            target_label = _format_paths(target_paths, "the patched file(s)")
+            findings.append(
+                PatchAuditFinding(
+                    rule_id="patch-unverified-context",
+                    group="applicability",
+                    severity="warning",
+                    message=(
+                        f"One or more patch hunks fall outside inspected source excerpts ({target_label}) "
+                        "and could not be verified."
+                    ),
+                    fix=(
+                        f"Inspect the omitted target line range(s) in {target_label} via "
+                        "read_file(path, start_line, end_line) or narrow the hunk to verified lines."
+                    ),
+                    paths=target_paths,
+                )
+            )
+
     if protected_paths:
-        warnings.append(f"Patch modifies protected path(s): {', '.join(protected_paths)}")
+        msg = f"Patch modifies protected path(s): {', '.join(protected_paths)}"
+        warnings.append(msg)
+        findings.append(
+            PatchAuditFinding(
+                rule_id="patch-protected-path",
+                group="safety",
+                severity="error",
+                message=msg,
+                fix=(
+                    f"Remove hunks touching protected path(s) ({', '.join(protected_paths)}) from 'patch' "
+                    "and move any required workflow/security config recommendations into "
+                    "'proposed_changes' and 'risks'."
+                ),
+                paths=list(protected_paths),
+            )
+        )
+
     if unread_files:
-        warnings.append(f"Patch modifies file(s) not read during investigation: {', '.join(unread_files)}")
+        msg = f"Patch modifies file(s) not read during investigation: {', '.join(unread_files)}"
+        warnings.append(msg)
+        findings.append(
+            PatchAuditFinding(
+                rule_id="patch-unread-file",
+                group="coverage",
+                severity="error",
+                message=msg,
+                fix=(
+                    f"Remove unverified hunks for unread file(s) ({', '.join(unread_files)}) from 'patch'; "
+                    "only patch files present in the inspected source excerpts above."
+                ),
+                paths=list(unread_files),
+            )
+        )
+
     if security_sensitive:
-        warnings.append("Patch touches security-sensitive code or modules; careful manual review required.")
+        msg = "Patch touches security-sensitive code or modules; careful manual review required."
+        warnings.append(msg)
+        findings.append(
+            PatchAuditFinding(
+                rule_id="patch-security-sensitive",
+                group="safety",
+                severity="warning",
+                message=msg,
+                fix=(
+                    "Keep the diff narrowly scoped to the defective security boundary, add negative/abuse-case "
+                    "assertions to 'tests', and document security/compatibility impact explicitly in 'risks'."
+                ),
+                paths=list(security_paths),
+            )
+        )
+
     if touches_prod_code and not has_test_changes:
-        warnings.append("Patch modifies production code without accompanying test changes.")
+        msg = "Patch modifies production code without accompanying test changes."
+        warnings.append(msg)
+        findings.append(
+            PatchAuditFinding(
+                rule_id="patch-missing-tests",
+                group="coverage",
+                severity="warning",
+                message=msg,
+                fix=(
+                    "Add a causal regression test hunk under the repository's test suite that fails before "
+                    "the fix and passes after applying the patch."
+                ),
+                paths=list(prod_paths),
+            )
+        )
 
     return PatchAudit(
         applicability=applicability,
@@ -379,7 +534,51 @@ def audit_patch(
         blast_radius_tier=blast_radius_tier,
         review_effort=review_effort,
         warnings=warnings,
+        findings=findings,
     )
+
+
+def should_block_patch(
+    findings: Sequence[PatchAuditFinding] | PatchAudit | None,
+    *,
+    strict_errors: bool = True,
+    strict_all: bool = False,
+) -> bool:
+    """Pure decision gate: return True when patch-audit findings should block patch acceptance.
+
+    Policy semantics:
+    - ``strict_all=True`` blocks on any finding (errors or warnings).
+    - ``strict_errors=True`` (default) blocks on any ``severity == "error"`` finding.
+    - When both flags are False, never blocks (advisory mode).
+    """
+    if findings is None:
+        return False
+    items: Sequence[PatchAuditFinding] = findings.findings if isinstance(findings, PatchAudit) else findings
+    if not items:
+        return False
+    if strict_all:
+        return True
+    if strict_errors:
+        return any(item.severity == "error" for item in items)
+    return False
+
+
+def format_patch_audit_feedback(
+    audit: PatchAudit | None,
+    *,
+    include_warnings: bool = False,
+) -> str:
+    """Format PatchAudit findings with actionable ``Fix:`` directives for LLM self-healing prompts."""
+    if audit is None or not audit.findings:
+        return ""
+    selected = audit.findings if include_warnings else [item for item in audit.findings if item.severity == "error"]
+    if not selected:
+        return ""
+    lines = ["PatchAudit detected patch defects that must be repaired before accepting the report:"]
+    for item in selected:
+        lines.append(f"- [{item.severity}] {item.rule_id}: {item.message}")
+        lines.append(f"  Fix: {item.fix}")
+    return "\n".join(lines)
 
 
 def critical_patch_warnings(audit: PatchAudit | None) -> list[str]:

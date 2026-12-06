@@ -85,6 +85,32 @@
       });
       lines.push("");
     }
+    if (r.patch_audit && typeof r.patch_audit === "object") {
+      const pa = r.patch_audit;
+      lines.push(`## ${t("patch_audit_title")}`);
+      lines.push("");
+      lines.push(
+        `- ${enumLabel("patch_applicability", pa.applicability || "unverified")} · ` +
+          `${t("patch_audit_blast_radius")}: ${enumLabel("blast_tier", pa.blast_radius_tier || "small")} · ` +
+          `${t("patch_audit_effort")}: ${t("patch_audit_effort_score", { score: Math.max(1, Math.min(5, Number(pa.review_effort) || 1)) })}`,
+      );
+      if (Array.isArray(pa.findings) && pa.findings.length) {
+        pa.findings.forEach(function (f) {
+          if (!f) return;
+          const sev = String(f.severity || "warning");
+          const rule = f.rule_id ? ` \`${f.rule_id}\`` : "";
+          lines.push(`- **[${sev}]**${rule} ${f.message || ""}`);
+          if (f.fix) {
+            lines.push(`  - ${t("patch_audit_fix_label")}: ${f.fix}`);
+          }
+        });
+      } else if (Array.isArray(pa.warnings) && pa.warnings.length) {
+        pa.warnings.forEach(function (w) {
+          if (w) lines.push(`- ${w}`);
+        });
+      }
+      lines.push("");
+    }
     if (r.patch) {
       lines.push(`## ${t("report_patch_export")}`);
       lines.push("");
@@ -266,6 +292,62 @@
       parts.push(body);
     }
 
+    // 7.5 补丁审计评分卡 + 修复指引（与 patch-audit.js 对齐）
+    if (r.patch_audit && typeof r.patch_audit === "object") {
+      const pa = r.patch_audit;
+      const appStatus = String(pa.applicability || "unverified");
+      const appTone =
+        appStatus === "verified" ? "good" : appStatus === "unverified" ? "warn" : appStatus === "mismatch" || appStatus === "invalid_diff" ? "danger" : "neutral";
+      const tier = String(pa.blast_radius_tier || "small");
+      const tierTone = tier === "small" ? "good" : tier === "medium" ? "warn" : tier === "large" ? "danger" : "neutral";
+      const effort = Math.max(1, Math.min(5, Number(pa.review_effort) || 1));
+      const effortTone = effort <= 2 ? "good" : effort === 3 ? "warn" : "danger";
+      const filesCount = Array.isArray(pa.files_touched) ? pa.files_touched.length : 0;
+      const added = Number(pa.added_lines) || 0;
+      const removed = Number(pa.removed_lines) || 0;
+      const hasTests = Boolean(pa.has_test_changes);
+
+      let paHtml = '<div class="section patch-audit-section"><div class="patch-audit-card" role="region" aria-label="' + escA(t("patch_audit_title")) + '">';
+      paHtml += '<div class="pa-card-head"><h2 class="pa-card-title">' + esc(t("patch_audit_title")) + '</h2>' +
+        '<span class="pa-status-badge pa-tone-' + appTone + '">' + esc(enumLabel("patch_applicability", appStatus)) + '</span></div>';
+      paHtml += '<div class="pa-chip-row">' +
+        '<span class="pa-chip pa-tone-' + tierTone + '"><span>' + esc(t("patch_audit_blast_radius")) + '</span><b>' + esc(enumLabel("blast_tier", tier)) + '</b></span>' +
+        '<span class="pa-chip pa-tone-' + effortTone + '"><span>' + esc(t("patch_audit_effort")) + '</span><b>' + esc(t("patch_audit_effort_score", { score: effort })) + '</b></span>';
+      if (filesCount > 0 || added > 0 || removed > 0) {
+        paHtml += '<span class="pa-chip pa-tone-neutral"><b>' + esc(t("patch_audit_files_churn", { files: filesCount, added: added, removed: removed })) + '</b></span>';
+      }
+      paHtml += '<span class="pa-chip pa-tone-' + (hasTests ? "good" : "warn") + '"><b>' + esc(hasTests ? t("patch_audit_tests_included") : t("patch_audit_tests_missing")) + '</b></span>';
+      if (pa.security_sensitive) {
+        paHtml += '<span class="pa-chip pa-tone-danger"><b>' + esc(t("patch_audit_security")) + '</b></span>';
+      }
+      paHtml += '</div>';
+
+      if (Array.isArray(pa.findings) && pa.findings.length) {
+        paHtml += '<ul class="patch-audit-findings">';
+        pa.findings.forEach(function (finding) {
+          if (!finding || typeof finding !== "object") return;
+          const sev = String(finding.severity || "warning") === "error" ? "error" : "warning";
+          const sevTone = sev === "error" ? "danger" : "warn";
+          const sevLabel = t(sev === "error" ? "patch_audit_severity_error" : "patch_audit_severity_warning");
+          paHtml += '<li class="pa-finding-item pa-finding-' + sev + '">' +
+            '<div class="pa-finding-head"><span class="pa-finding-sev pa-tone-' + sevTone + '">' + esc(sevLabel) + '</span>' +
+            (finding.rule_id ? '<code class="pa-finding-rule">' + esc(finding.rule_id) + '</code>' : '') + '</div>' +
+            (finding.message ? '<div class="pa-finding-msg">' + esc(finding.message) + '</div>' : '') +
+            (finding.fix ? '<div class="pa-finding-fix"><span class="pa-fix-label">' + esc(t("patch_audit_fix_label")) + ': </span><span class="pa-fix-text">' + esc(finding.fix) + '</span></div>' : '') +
+            '</li>';
+        });
+        paHtml += '</ul>';
+      } else if (Array.isArray(pa.warnings) && pa.warnings.length) {
+        paHtml += '<ul class="patch-audit-warnings">';
+        pa.warnings.forEach(function (w) {
+          if (w) paHtml += '<li>' + esc(w) + '</li>';
+        });
+        paHtml += '</ul>';
+      }
+      paHtml += '</div></div>';
+      parts.push(paHtml);
+    }
+
     // 8. 补丁（修复原 \\n 字面量 bug：应按实际换行符分割）
     if (r.patch) {
       let body = '<div class="section"><h2>' + esc(t("report_patch")) + '</h2><pre>';
@@ -307,17 +389,17 @@
     return parts.join("");
   }
 
-  // #9 生成自包含 HTML 报告：嵌入报告 JSON + ECharts CDN，离线打开即可渲染图表
+  // #9 生成自包含 HTML 报告：嵌入报告 JSON + 零外部依赖原生离线图表，完全离线可打开
   // C15: HTML 结构在生成阶段渲染（复用 buildExportBody），内部 <script> 只负责图表
   function generateSelfContainedHtml(r, sessionData) {
     const jsonStr = JSON.stringify(r, null, 2);
     const sessionJson = JSON.stringify(sessionData || {});
     const generatedAt = new Date().toISOString();
     const title = (sessionData && sessionData.issue_url) ? sessionData.issue_url : "Issue Agent Report";
-    // 内联 CSS：与主应用 primer.css 设计令牌保持一致，支持亮/暗双主题
+    // 内联 CSS：与主应用 primer.css 设计令牌保持一致，支持亮/暗双主题且通过 WCAG AA 对比度
     const inlineCss = `
-      :root{color-scheme:dark;--bg:#0d1117;--card:#161b22;--canvas-subtle:#161b22;--canvas-inset:#0d1117;--fg:#e6edf3;--fg-strong:#f0f6fc;--muted:#8b949e;--faint:#6e7681;--border:#30363d;--border-muted:#21262d;--accent:#58a6ff;--accent-emphasis:#79c0ff;--accent-subtle:rgba(56,139,253,0.15);--accent-muted:rgba(56,139,253,0.4);--green:#3fb950;--green-emphasis:#56d364;--green-subtle:rgba(46,160,67,0.15);--green-muted:rgba(46,160,67,0.4);--yellow:#d29922;--yellow-emphasis:#e3b341;--yellow-subtle:rgba(187,128,9,0.15);--yellow-muted:rgba(187,128,9,0.4);--red:#f85149;--red-emphasis:#ff7b72;--red-subtle:rgba(248,81,73,0.15);--red-muted:rgba(248,81,73,0.4);--neutral-emphasis:#8b949e;--neutral-subtle:rgba(110,118,129,0.14)}
-      [data-theme="light"]{color-scheme:light;--bg:#fff;--card:#f6f8fa;--canvas-subtle:#f6f8fa;--canvas-inset:#fff;--fg:#1f2328;--fg-strong:#1f2328;--muted:#656d76;--faint:#8c959f;--border:#d0d7de;--border-muted:#d8dee4;--accent:#0969da;--accent-emphasis:#0550ae;--accent-subtle:#ddf4ff;--accent-muted:rgba(9,105,218,0.32);--green:#1a7f37;--green-emphasis:#116329;--green-subtle:#dafbe1;--green-muted:rgba(26,127,55,0.32);--yellow:#9a6700;--yellow-emphasis:#7d4e00;--yellow-subtle:#fff8c5;--yellow-muted:rgba(154,103,0,0.32);--red:#cf222e;--red-emphasis:#a40e26;--red-subtle:#ffebe9;--red-muted:rgba(207,34,46,0.32);--neutral-emphasis:#656d76;--neutral-subtle:rgba(208,215,222,0.4)}
+      :root{color-scheme:dark;--bg:#0d1117;--card:#161b22;--canvas-subtle:#161b22;--canvas-inset:#0d1117;--fg:#e6edf3;--fg-strong:#f0f6fc;--muted:#9198a1;--faint:#7d8590;--border:#30363d;--border-muted:#21262d;--accent:#58a6ff;--accent-emphasis:#79c0ff;--accent-subtle:rgba(56,139,253,0.15);--accent-muted:rgba(56,139,253,0.4);--green:#3fb950;--green-emphasis:#56d364;--green-subtle:rgba(46,160,67,0.15);--green-muted:rgba(46,160,67,0.4);--yellow:#d29922;--yellow-emphasis:#e3b341;--yellow-subtle:rgba(187,128,9,0.15);--yellow-muted:rgba(187,128,9,0.4);--red:#f85149;--red-emphasis:#ff7b72;--red-subtle:rgba(248,81,73,0.15);--red-muted:rgba(248,81,73,0.4);--neutral-emphasis:#8b949e;--neutral-subtle:rgba(110,118,129,0.14)}
+      [data-theme="light"]{color-scheme:light;--bg:#ffffff;--card:#f6f8fa;--canvas-subtle:#f6f8fa;--canvas-inset:#ffffff;--fg:#1f2328;--fg-strong:#1f2328;--muted:#59636e;--faint:#647182;--border:#d0d7de;--border-muted:#d8dee4;--accent:#0969da;--accent-emphasis:#0550ae;--accent-subtle:#ddf4ff;--accent-muted:rgba(9,105,218,0.32);--green:#1a7f37;--green-emphasis:#116329;--green-subtle:#dafbe1;--green-muted:rgba(26,127,55,0.32);--yellow:#9a6700;--yellow-emphasis:#7d4e00;--yellow-subtle:#fff8c5;--yellow-muted:rgba(154,103,0,0.32);--red:#cf222e;--red-emphasis:#a40e26;--red-subtle:#ffebe9;--red-muted:rgba(207,34,46,0.32);--neutral-emphasis:#59636e;--neutral-subtle:rgba(208,215,222,0.4)}
       *{box-sizing:border-box;margin:0;padding:0}
       body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans','PingFang SC','Microsoft YaHei',sans-serif;padding:24px;background:var(--bg);color:var(--fg);line-height:1.6;font-size:14px;max-width:980px;margin:0 auto}
       h1{font-size:20px;border-bottom:1px solid var(--border);padding-bottom:8px;color:var(--accent);font-weight:700;letter-spacing:-0.01em}
@@ -396,6 +478,26 @@
       .audit-pass{color:var(--green)}.audit-fail{color:var(--red)}
       .review-findings{padding-left:20px;line-height:1.6}
       .review-findings li{margin-bottom:4px}
+      .patch-audit-card{padding:14px 16px;border:1px solid var(--border);border-radius:10px;background:var(--card);display:flex;flex-direction:column;gap:10px;overflow-wrap:anywhere}
+      .pa-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+      .pa-card-title{font-size:15px;font-weight:600;color:var(--fg-strong);margin:0;padding:0;border:0}
+      .pa-status-badge{display:inline-flex;align-items:center;padding:2px 9px;border-radius:9999px;font-size:12px;font-weight:600;border:1px solid transparent}
+      .pa-chip-row{display:flex;flex-wrap:wrap;gap:6px}
+      .pa-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:9999px;font-size:12px;border:1px solid transparent}
+      .pa-tone-good{background:var(--green-subtle);color:var(--green-emphasis);border-color:var(--green-muted)}
+      .pa-tone-warn{background:var(--yellow-subtle);color:var(--yellow-emphasis);border-color:var(--yellow-muted)}
+      .pa-tone-danger{background:var(--red-subtle);color:var(--red-emphasis);border-color:var(--red-muted)}
+      .pa-tone-neutral{background:var(--neutral-subtle);color:var(--fg);border-color:var(--border)}
+      .patch-audit-findings{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:8px}
+      .pa-finding-item{padding:9px 11px;border-radius:6px;border:1px solid var(--border-muted);background:var(--bg);display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}
+      .pa-finding-error{border-left:3px solid var(--red)}
+      .pa-finding-warning{border-left:3px solid var(--yellow)}
+      .pa-finding-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+      .pa-finding-sev{display:inline-flex;align-items:center;padding:1px 7px;border-radius:9999px;font-size:11px;font-weight:600;border:1px solid transparent}
+      .pa-finding-rule{font-family:ui-monospace,SFMono-Regular,monospace;font-size:11px;color:var(--muted);background:var(--card);padding:1px 6px;border-radius:4px;border:1px solid var(--border-muted)}
+      .pa-finding-msg{font-size:13px;color:var(--fg);line-height:1.5}
+      .pa-finding-fix{margin-top:2px;padding:6px 8px;border-radius:4px;background:var(--card);border:1px solid var(--border-muted);font-size:12px;color:var(--fg);line-height:1.5}
+      .pa-fix-label{font-weight:700;color:var(--accent)}
       @media print{body{background:#fff;color:#000;max-width:none}.chart{page-break-inside:avoid}}
     `;
     return `<!DOCTYPE html>

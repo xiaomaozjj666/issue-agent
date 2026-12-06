@@ -197,7 +197,37 @@
 
     card.appendChild(chips);
 
-    if (Array.isArray(audit.warnings) && audit.warnings.length) {
+    if (Array.isArray(audit.findings) && audit.findings.length) {
+      const list = el("ul", "patch-audit-warnings patch-audit-findings");
+      audit.findings.forEach(function (finding) {
+        if (!finding || typeof finding !== "object") return;
+        const sev = String(finding.severity || "warning") === "error" ? "error" : "warning";
+        const li = el("li", "patch-audit-warning-item pa-finding-item pa-finding-" + sev);
+        const row = el("div", "pa-finding-head");
+        row.appendChild(
+          el(
+            "span",
+            "pa-finding-sev pa-tone-" + (sev === "error" ? "danger" : "warn"),
+            t(sev === "error" ? "patch_audit_severity_error" : "patch_audit_severity_warning"),
+          ),
+        );
+        if (finding.rule_id) {
+          row.appendChild(el("code", "pa-finding-rule", String(finding.rule_id)));
+        }
+        li.appendChild(row);
+        if (finding.message) {
+          li.appendChild(el("div", "pa-finding-msg", String(finding.message)));
+        }
+        if (finding.fix) {
+          const fixBox = el("div", "pa-finding-fix");
+          fixBox.appendChild(el("span", "pa-fix-label", t("patch_audit_fix_label") + ": "));
+          fixBox.appendChild(el("span", "pa-fix-text", String(finding.fix)));
+          li.appendChild(fixBox);
+        }
+        list.appendChild(li);
+      });
+      if (list.childNodes.length) card.appendChild(list);
+    } else if (Array.isArray(audit.warnings) && audit.warnings.length) {
       const list = el("ul", "patch-audit-warnings");
       audit.warnings.forEach(function (warning) {
         if (!warning) return;

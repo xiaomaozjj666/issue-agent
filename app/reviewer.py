@@ -22,6 +22,7 @@ from app.i18n import (
 )
 from app.json_utils import extract_json
 from app.models import AnalysisReport, IssueData, ReviewAudit, ReviewOutcome
+from app.patch_audit import format_patch_audit_feedback
 from app.provider import record_model_request, record_model_usage
 from app.retry import build_attempt_plan
 from app.source_context import bound_text_head_tail, render_numbered_source
@@ -211,11 +212,14 @@ def _build_review_context(
         coverage_context = "\n\nSOURCE TRUNCATION METADATA\n" + json.dumps(
             source_coverage, ensure_ascii=False, separators=(",", ":")
         )
+    patch_feedback = format_patch_audit_feedback(report.patch_audit, include_warnings=True)
+    patch_audit_context = f"\n\nPATCH AUDIT REMEDIATION DIRECTIVES\n{patch_feedback}" if patch_feedback else ""
     prefix = (
         "ISSUE\n"
         + json.dumps(issue_data, ensure_ascii=False, indent=2)
         + "\n\nINVESTIGATOR REPORT\n"
         + json.dumps(report_data, ensure_ascii=False, indent=2)
+        + patch_audit_context
         + coverage_context
         + "\n\nSOURCE EXCERPTS\n"
     )

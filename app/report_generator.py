@@ -31,6 +31,7 @@ from app.evidence import EvidenceValidator
 from app.i18n import get_final_output_prompt, get_report_phase_instruction, get_report_retry_prompt
 from app.json_utils import extract_json
 from app.models import AnalysisReport
+from app.patch_audit import format_patch_audit_feedback, should_block_patch
 from app.provider import iter_deltas, iter_stream_with_breaker, record_model_request, record_model_usage
 from app.retry import build_attempt_plan
 from app.source_context import bound_text_head_tail, render_numbered_source
@@ -176,6 +177,15 @@ class ReportGenerator:
                 file_cache=executor.file_cache,
                 source_coverage=_source_coverage(executor),
             )
+            if should_block_patch(report.patch_audit) and not plan.is_last:
+                last_raw_content = content
+                last_failure_reason = format_patch_audit_feedback(report.patch_audit)
+                logger.warning(
+                    "PatchAudit blocked report on attempt %d (%d finding(s)); retrying with Fix directives",
+                    attempt + 1,
+                    len(report.patch_audit.findings) if report.patch_audit else 0,
+                )
+                continue
             logger.info(
                 "Analysis complete: confidence=%s, evidence=%d, files=%d",
                 report.confidence,
@@ -293,5 +303,5 @@ def _build_retry_feedback(last_raw_content: str, last_failure_reason: str) -> st
     """构造报告生成重试时的 user 消息内容。"""
     return get_report_retry_prompt(
         previous_output=last_raw_content[:1500],
-        validation_error=last_failure_reason[:800],
+        validation_error=last_failure_reason[:1600],
     )

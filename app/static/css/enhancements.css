@@ -871,10 +871,86 @@ textarea:focus::placeholder {
   padding-left: 18px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   font-size: var(--text-xs);
   color: var(--fg);
   line-height: 1.5;
+}
+
+.patch-audit-findings {
+  list-style: none;
+  padding-left: 0;
+}
+
+.pa-finding-item {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-muted);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pa-finding-error {
+  border-left: 3px solid var(--red);
+}
+
+.pa-finding-warning {
+  border-left: 3px solid var(--yellow);
+}
+
+.pa-finding-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pa-finding-sev {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid transparent;
+}
+
+.pa-finding-rule {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--card);
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-muted);
+}
+
+.pa-finding-msg {
+  color: var(--fg);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.pa-finding-fix {
+  margin-top: 2px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  border: 1px solid var(--border-muted);
+  color: var(--fg);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.pa-fix-label {
+  font-weight: 700;
+  color: var(--accent);
 }
 
 .pv-summary {

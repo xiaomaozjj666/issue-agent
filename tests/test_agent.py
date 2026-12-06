@@ -875,7 +875,10 @@ async def test_investigate_populates_session(
             "confidence": "high",
             "evidence": [{"path": "src/parser.py", "lines": "L1", "reason": "parse call"}],
             "proposed_changes": ["Fix parser"],
-            "patch": "--- a/src/parser.py\n+++ b/src/parser.py\n",
+            "patch": (
+                "--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n"
+                " def parse():\n-    return None\n+    return ''\n"
+            ),
             "tests": ["Add test"],
             "risks": [],
         }

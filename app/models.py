@@ -173,6 +173,21 @@ class SourceCoverage(BaseModel):
     omitted_ranges: list[SourceLineRange] = Field(default_factory=list)
 
 
+PatchAuditSeverity = Literal["error", "warning"]
+PatchAuditRuleGroup = Literal["applicability", "safety", "coverage"]
+
+
+class PatchAuditFinding(BaseModel):
+    """Structured patch-audit finding with a deterministic, machine-actionable ``fix`` directive."""
+
+    rule_id: str
+    group: PatchAuditRuleGroup
+    severity: PatchAuditSeverity
+    message: str
+    fix: str
+    paths: list[str] = Field(default_factory=list)
+
+
 class PatchAudit(BaseModel):
     """Deterministic hygiene, applicability, blast-radius, and effort audit for ``report.patch``."""
 
@@ -188,6 +203,7 @@ class PatchAudit(BaseModel):
     blast_radius_tier: Literal["small", "medium", "large"] = "small"
     review_effort: int = Field(default=1, ge=1, le=5)
     warnings: list[str] = Field(default_factory=list)
+    findings: list[PatchAuditFinding] = Field(default_factory=list)
 
 
 class AnalysisReport(BaseModel):
