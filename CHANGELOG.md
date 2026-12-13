@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   （`git config blame.ignoreRevsFile .git-blame-ignore-revs`）。
 
 
-- `.github/dependabot.yml` — pip / npm / github-actions 三个生态的每周依赖更新，
+- `.github/dependabot.yml` — uv / npm / github-actions 三个生态的每周依赖更新，
   按生态分组并限制并发 PR 数量。
 - `CHANGELOG.md` — 本文件。
 - CI 产物留存：测试作业上传 `coverage.xml` 与 `report.xml`；Docker 作业在构建后
@@ -54,6 +54,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **导入白名单前置校验与部署安全姿态收口**：会话导入落库前即按
+  `parse_issue_url` 白名单复核 `issue_url`，非法 URL 直接返回 400；限流新增
+  `FORWARDED_ALLOW_IPS` 受信代理解析（默认不信任 `X-Forwarded-For`）；未配置
+  `API_KEY` 且绑定非 loopback 地址时 `/health` 返回 `unauthenticated_public_bind=true`
+  且首页持续告警。同步补齐 `patch_validation` 故障路径与 prompt injection 红队回归测试
+  （含 mypy 严格类型对齐）。
 - **CHANGELOG 自身 7 处控制字符污染**：0.6.0 段落里 5 个 `\x07`(BEL) 与 2 个
   `\t`(TAB) 把 `auth_enabled`→`uth_enabled`、`app/`→`pp/`、`apply-fix`→`pply-fix`、
   `app.js`→`pp.js`、`tool_call`→`ool_call`、`textContent`→`extContent`，
