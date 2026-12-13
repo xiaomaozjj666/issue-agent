@@ -3,6 +3,7 @@
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -20,7 +21,7 @@ class _FakeStream:
 
 @pytest.mark.asyncio
 async def test_read_limited_truncates_and_flags() -> None:
-    text, truncated = await _read_limited(_FakeStream([b"abcdef", b"ghij"]), 4)
+    text, truncated = await _read_limited(cast(asyncio.StreamReader, _FakeStream([b"abcdef", b"ghij"])), 4)
     assert text == "abcd"
     assert truncated is True
 
@@ -34,7 +35,7 @@ async def test_read_limited_none_stream() -> None:
 
 @pytest.mark.asyncio
 async def test_read_limited_exact_limit_is_not_truncated() -> None:
-    text, truncated = await _read_limited(_FakeStream([b"abcd"]), 4)
+    text, truncated = await _read_limited(cast(asyncio.StreamReader, _FakeStream([b"abcd"])), 4)
     assert text == "abcd"
     assert truncated is False
 
@@ -42,7 +43,7 @@ async def test_read_limited_exact_limit_is_not_truncated() -> None:
 @pytest.mark.asyncio
 async def test_terminate_process_noop_when_already_exited() -> None:
     process = SimpleNamespace(returncode=0)
-    await _terminate_process(process)  # 不访问 pid / wait，直接返回
+    await _terminate_process(cast(asyncio.subprocess.Process, process))  # 不访问 pid / wait，直接返回
 
 
 @pytest.mark.asyncio
@@ -65,7 +66,7 @@ async def test_terminate_process_windows_taskkill_and_kill_fallback() -> None:
         patch("app.patch_validation.subprocess.run") as run_mock,
         patch("app.patch_validation.asyncio.wait_for", AsyncMock(side_effect=_wait_for_side_effect)),
     ):
-        await _terminate_process(process)
+        await _terminate_process(cast(asyncio.subprocess.Process, process))
     run_mock.assert_called_once_with(
         ["taskkill", "/PID", "12345", "/T", "/F"],
         capture_output=True,
