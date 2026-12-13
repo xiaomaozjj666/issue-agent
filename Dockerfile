@@ -36,6 +36,8 @@ USER appuser
 
 EXPOSE 8000
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+# 容器默认绑定 0.0.0.0：告知应用真实绑定地址，未配置 API_KEY 时 /health 与首页持续告警
+ENV APP_HOST=0.0.0.0
 # 健康检查：容器编排层自动探活，失败自动重启
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)" || exit 1

@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.deps import SessionMgr
+from app.github import parse_issue_url
 from app.models import (
     AnalysisReport,
     ApplyFixRequest,
@@ -251,6 +252,12 @@ async def import_session(request: Request, manager: SessionMgr) -> SessionSummar
     sess_data = body.get("session")
     if not isinstance(sess_data, dict) or not sess_data.get("issue_url"):
         raise HTTPException(status_code=400, detail="Missing session.issue_url in import payload")
+
+    # 落库前即按白名单复核 issue_url（与新建会话同一校验），不依赖后续调查再拦截
+    try:
+        parse_issue_url(str(sess_data["issue_url"]))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid session.issue_url: {exc}") from exc
 
     # 创建新会话（生成新 session_id）
     new_session = await manager.create(sess_data["issue_url"])

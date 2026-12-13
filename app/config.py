@@ -117,6 +117,13 @@ class Settings(BaseSettings):
     # 按 API key 的滑动窗口限流（main.py 的 RateLimitMiddleware 使用）
     rate_limit_requests: int = Field(default=30, ge=1, le=1000)
     rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+    # 受信反向代理 IP（逗号分隔，如 "10.0.0.1,172.18.0.1"）。仅当直连对端是受信
+    # 代理时才采纳 X-Forwarded-For 首跳作为限流客户端 IP；默认空 = 永不信任转发头，
+    # 防止客户端伪造 XFF 绕过限流。容器反代场景必须配置，否则全员共享代理 IP 配额。
+    forwarded_allow_ips: str = ""
+    # 服务实际绑定地址（仅用于安全姿态提示，不影响监听）。Docker/公网部署时设为
+    # 实际 --host 值：未配置 API_KEY 且绑定非 loopback 时 /health 与首页持续告警。
+    app_host: str = "127.0.0.1"
 
 
 @lru_cache

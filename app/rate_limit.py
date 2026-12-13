@@ -47,6 +47,23 @@ async def _check_rate_limit(api_key: str) -> None:
                 del _rate_window_buckets[k]
 
 
+def _resolve_client_ip(request: Request) -> str:
+    """确定限流用的客户端 IP。
+
+    仅当直连对端属于 ``forwarded_allow_ips`` 白名单时才采纳 X-Forwarded-For
+    首跳；否则使用直连对端地址。白名单默认空，杜绝伪造 XFF 绕过限流。
+    """
+    direct_ip = request.client.host if request.client else "unknown"
+    settings = get_settings()
+    trusted = {ip.strip() for ip in settings.forwarded_allow_ips.split(",") if ip.strip()}
+    if direct_ip in trusted:
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        first_hop = forwarded.split(",")[0].strip()
+        if first_hop:
+            return first_hop
+    return direct_ip
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Per-API-key sliding-window rate limiter."""
 
@@ -67,8 +84,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             if settings.api_key and api_key:
                 await _check_rate_limit(api_key)
             else:
-                client_ip = request.client.host if request.client else "unknown"
-                await _check_rate_limit(client_ip)
+                await _check_rate_limit(_resolve_client_ip(request))
         except HTTPException as exc:
             # BaseHTTPMiddleware.dispatch 内抛异常会被 ASGI TaskGroup 包装成未处理
             # 异常组 → 浏览器收到 500 而非 429（前端 JS 加载失败）。这里自行构造响应。

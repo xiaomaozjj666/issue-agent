@@ -275,6 +275,15 @@ async def favicon() -> Response:
     )
 
 
+def _unauthenticated_public_bind() -> bool:
+    """未配置 API_KEY 且绑定非 loopback：全站无认证暴露在非本机接口上。"""
+    settings = get_settings()
+    if settings.api_key:
+        return False
+    host = settings.app_host.strip().lower().lstrip("[")
+    return host.rstrip("]") not in {"127.0.0.1", "localhost", "::1", ""}
+
+
 @app.get("/health")
 async def health(request: Request) -> JSONResponse:
     settings = get_settings()
@@ -287,6 +296,7 @@ async def health(request: Request) -> JSONResponse:
         "auth_enabled": settings.api_key is not None,
         "write_mode": settings.write_mode,
         "patch_validation_enabled": settings.patch_validation_enabled,
+        "unauthenticated_public_bind": _unauthenticated_public_bind(),
     }
     manager = getattr(request.app.state, "session_manager", None)
     if manager is not None and hasattr(manager, "health_check"):
@@ -316,6 +326,7 @@ async def root(request: Request):
             "language": settings.language,
             "frontend_strings": get_frontend_strings(settings.language),
             "build_id": get_build_id(),
+            "security_warning": _unauthenticated_public_bind(),
         },
         headers={"Cache-Control": "no-cache"},
     )

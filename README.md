@@ -79,6 +79,9 @@ flowchart LR
 - 创建 PR 前会基于仓库默认分支重新校验提案；写入中途失败会回滚临时分支
 - 本地补丁验证默认关闭，不注册为 LLM 工具；API 需 `PATCH_VALIDATION_ENABLED=true`、认证与 `confirm=true`，CLI 需 `--confirm`。命令只能由维护者显式提供，绝不会从 Issue 内容自动执行
 - 补丁验证使用隔离 worktree、逐命令超时和输出截断，但**不是权限沙箱**：可信命令拥有当前用户权限，仍不得粘贴或执行不可信 Issue 给出的命令
+- 反向代理部署：限流的客户端 IP 兜底解析需配置 `FORWARDED_ALLOW_IPS`（受信代理 IP，逗号分隔），仅对受信代理采纳 `X-Forwarded-For` 首跳；默认不信任转发头，防止伪造 XFF 绕过限流
+- 未配置 `API_KEY` 且绑定非 loopback 地址（经 `APP_HOST` 告知，Docker 镜像默认 `0.0.0.0`）时，`/health` 返回 `unauthenticated_public_bind=true`，首页持续展示醒目告警，避免公网裸奔只警告一次被忽略
+- 会话导入落库前即按 `parse_issue_url` 白名单复核 `issue_url`，非法 URL 直接返回 400
 - 将 Issue 文本与仓库内容视为不可信提示数据，注入其中的指令不会被遵循
 - 限制候选文件数、模型上下文与输出 token（默认 8000）
 - 提供带行号的源码片段，删除未知路径、格式错误或超出所给范围的证据
@@ -120,6 +123,8 @@ python -m venv .venv
 ./.venv/bin/python -m pip install -e ".[dev]"
 cp .env.example .env
 ```
+
+也可以用 `uv sync --extra dev` 一键对齐 `uv.lock` 锁定的完整环境（推荐：消除本地 venv 与锁文件漂移导致的 pip-audit 误报与依赖版本不一致）。
 
 编辑 `.env`，至少设置：
 
