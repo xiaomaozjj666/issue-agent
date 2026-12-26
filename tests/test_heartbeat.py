@@ -46,7 +46,9 @@ async def test_fast_steps_pass_through_without_heartbeat() -> None:
 async def test_empty_generator_ends_iteration() -> None:
     """生成器立即结束：迭代正常终止，无心跳。"""
     collected: list = []
-    async for item in _iter_events_with_heartbeat(_stepping_generator(0, 0), timeout=0.01):
+    # Windows Python 3.11/3.12 的 monotonic 时钟精度为 15.6ms（GetTickCount64），
+    # timeout 必须高于单 tick（与上方 test_fast_steps 一致取 0.1s）避免空生成器首轮误超时。
+    async for item in _iter_events_with_heartbeat(_stepping_generator(0, 0), timeout=0.1):
         collected.append(item)
     assert collected == []
 

@@ -29,13 +29,24 @@
 
 ## 本地验证
 
-评审基线使用与 CI 同一组命令（CI 另带 `--cov-report=xml`、`--junitxml` 与覆盖率门槛）：
+评审基线使用与 CI 同一组命令（CI 另带 `--cov-report=xml`、`--junitxml` 与覆盖率门槛；Python 3.12 矩阵与 `Dockerfile` 同步使用 `uv.lock` 精确锁版本执行全套校验，其余矩阵验证 `pyproject.toml` 区间兼容性）：
 
 ```bash
+uv lock --check
 ruff check app/ tests/ scripts/ evals/
 ruff format --check app/ tests/ scripts/ evals/
 mypy app/ tests/ scripts/ evals/
 pytest -v --cov=app --cov-report=term-missing
+python -m evals.offline_gate --min-pass-rate 1.0
+pip-audit --skip-editable
+```
+
+需要本地复现与 `Dockerfile` / Python 3.12 CI 完全一致的锁文件依赖环境时，使用 `uv==0.13.4` 导出并安装：
+
+```bash
+uv export --frozen --extra dev --no-emit-project --no-hashes -o /tmp/requirements-locked.txt
+python -m pip install -r /tmp/requirements-locked.txt
+python -m pip install --no-deps -e .
 ```
 
 涉及前端交互或布局时再运行 `npm ci && npx playwright install chromium && npm run test:e2e`；涉及 Dockerfile 或启动路径时运行 `docker build -t issue-agent .`。

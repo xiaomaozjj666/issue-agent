@@ -28,15 +28,26 @@ jobs:
         # 3.11 报 96.8%、3.13/3.14 报 97.5%。注意这不是真实缺口：直接调用 /chat 路由的
         # 测试在 3.11 上同样通过，而它断言 `reply == "ok"`，只有执行了那些「未覆盖」的
         # 行才可能成立。因此 3.11 用 96.5 的下限，其余解释器保持 97。
+        #
+        # 依赖安装策略分工：
+        # - Python 3.12（与 Dockerfile 的 FROM python:3.12-slim 同版本）：消费 uv.lock
+        #   导出的精确锁版本（--extra dev + --no-deps -e .），确保整套质量闸门、测试套件与
+        #   安全审计直接跑在镜像交付的完全同一套依赖上；
+        # - 其余版本（3.11 / 3.13 / 3.14 及 test-windows）：按 pyproject.toml 版本区间
+        #   安装，持续验证跨解释器与上游兼容更新的区间兼容性。
         include:
           - python-version: "3.11"
             cov-fail-under: "96.5"
+            install-from-lock: false
           - python-version: "3.12"
             cov-fail-under: "97"
+            install-from-lock: true
           - python-version: "3.13"
             cov-fail-under: "97"
+            install-from-lock: false
           - python-version: "3.14"
             cov-fail-under: "97"
+            install-from-lock: false
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,28 +57,76 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-          cache-dependency-path: pyproject.toml
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-          # GitHub Actions 自带的 setuptools 79.0.1 含 CVE（PYSEC-2026-3447，修复版 83.0.0），
-          # pip-audit 会审计环境中的全部包；升级到修复版本避免 CI 误报。
-          pip install --upgrade "setuptools>=83.0.0"
+          cache-dependency-path: |
+            pyproject.toml
+            uv.lock
 
       - name: Verify uv.lock is in sync
-        # uv.lock 已提交但 CI/Docker 都用 pip 安装，锁文件容易悄悄漂移而无人发现。
-        # 这里只做一致性校验（不改变安装方式）。
+        # uv.lock 由 Dockerfile（生产镜像）与 Python 3.12 CI 矩阵共同消费。
+        # 此处先校验锁文件与 pyproject.toml 一致，避免锁文件悄悄漂移。
         #
-        # 版本钉法：既要在提交的 uv.lock 上 `uv lock --check` 通过，又不能带已知公告
-        # —— pip-audit 审计的是整个环境，构建工具也会被算进去。
+        # 版本钉法：与 Dockerfile 保持同一 uv==0.13.4，既保证 uv.lock 校验与导出行为一致，
+        # 又不能带已知公告——pip-audit 审计的是整个环境，构建工具也会被算进去。
         # 0.12.3 曾因 PYSEC-2026-4321 / GHSA-hq85-5cpj-mr62（内置 CA 信任了中间 CA
         # 私钥已泄露的 emSign 根，2026-10-20 发布，fixed 0.13.4）让审计整段变红。
         # 升版前先本地验证：`uv lock --check` 在 0.13.4 上仍通过（实测 74 包、exit 0）。
         run: |
+          python -m pip install --upgrade pip
           python -m pip install --quiet "uv==0.13.4"
           uv lock --check
+
+      - name: Install dependencies (locked from uv.lock)
+        if: ${{ matrix.install-from-lock }}
+        run: |
+          # 与 Dockerfile 采用同一导出/安装策略（uv==0.13.4 + uv export --frozen），
+          # 让 Python 3.12 的 ruff / mypy / pytest --cov / offline_gate / pip-audit
+          # 全部直接运行在 uv.lock 精确锁定的依赖集合上。
+          uv export --frozen --extra dev --no-emit-project --no-hashes -o /tmp/requirements-locked.txt
+          python -m pip install -r /tmp/requirements-locked.txt
+          python -m pip install --no-deps -e .
+          # GitHub Actions 自带的 setuptools 79.0.1 含 CVE（PYSEC-2026-3447，修复版 83.0.0），
+          # pip-audit 会审计环境中的全部包；升级到修复版本避免 CI 误报。
+          python -m pip install --upgrade "setuptools>=83.0.0"
+          python -m pip check
+          # 核对与 Dockerfile 完全一致的 --no-dev 生产依赖与 --extra dev 全量依赖均按精确锁版本落位。
+          uv export --frozen --no-dev --no-emit-project --no-hashes -o /tmp/requirements-prod.txt
+          python - <<'PY'
+          from importlib.metadata import version
+          from pathlib import Path
+          from packaging.requirements import Requirement
+
+          for label, path in (
+              ("prod (--no-dev)", "/tmp/requirements-prod.txt"),
+              ("dev (--extra dev)", "/tmp/requirements-locked.txt"),
+          ):
+              checked = 0
+              for raw in Path(path).read_text(encoding="utf-8").splitlines():
+                  line = raw.strip()
+                  if not line or line.startswith("#"):
+                      continue
+                  req = Requirement(line)
+                  if req.marker and not req.marker.evaluate():
+                      continue
+                  specs = list(req.specifier)
+                  assert len(specs) == 1 and specs[0].operator == "==", f"not exact pin: {line}"
+                  installed = version(req.name)
+                  assert req.specifier.contains(installed, prereleases=True), (
+                      f"{req.name}: installed={installed} != locked={specs[0].version}"
+                  )
+                  checked += 1
+              assert checked > 0, f"no locked dependencies verified for {label}"
+              print(f"Verified {checked} exact locked packages ({label}) matching uv.lock.")
+          PY
+
+      - name: Install dependencies (range compatibility)
+        if: ${{ !matrix.install-from-lock }}
+        run: |
+          # 其余 Python 版本按 pyproject.toml 版本区间安装，持续验证跨版本与区间上限兼容性。
+          python -m pip install -e ".[dev]"
+          # GitHub Actions 自带的 setuptools 79.0.1 含 CVE（PYSEC-2026-3447，修复版 83.0.0），
+          # pip-audit 会审计环境中的全部包；升级到修复版本避免 CI 误报。
+          python -m pip install --upgrade "setuptools>=83.0.0"
+          python -m pip check
 
       - name: Lint with ruff
         run: |
